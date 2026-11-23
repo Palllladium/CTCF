@@ -818,3 +818,35 @@ def test_review_measure_reuses_existing_geometry_row(monkeypatch):
     result = intervention.measure(flow, "a__b", image, image, labels, labels, metric_profile_for("IXI"), row=original)
     assert result["dice_mean"] == 0.75 and result["time_sec"] == 12 and "ncc" in result
     assert "ncc" not in original
+
+
+def test_recovery_entrypoint_dispatches_shared_saved_field_repair(tmp_path, monkeypatch):
+    checked, dispatched = [], []
+    monkeypatch.setattr(intervention, "verify", lambda args: checked.append(args.out))
+    monkeypatch.setattr(intervention, "load_saved_scores", lambda path: checked.append(path))
+    monkeypatch.setattr(intervention, "recovery", lambda args: dispatched.append(args))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "weight_interventions",
+            "recovery",
+            "--out",
+            str(tmp_path),
+            "--manifest",
+            "manifest.json",
+            "--external_manifest",
+            "lpba.json",
+            "--checkpoint",
+            "parent.pth",
+            "--source",
+            str(tmp_path / "source"),
+        ],
+    )
+    intervention.main()
+    assert checked == [tmp_path] + [
+        tmp_path / "source/IXI/base/pairs" / case for case in ("subject_557__subject_85", "subject_92__subject_478")
+    ]
+    assert len(dispatched) == 1
+    assert dispatched[0].out == tmp_path / "recovery"
+    assert dispatched[0].base_checkpoint is None

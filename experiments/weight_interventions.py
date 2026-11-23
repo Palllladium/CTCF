@@ -15,7 +15,7 @@ import torch
 
 from datasets.IXI import IXIPairedDataset, read_ixi_manifest
 from datasets.LPBA40 import read_lpba_manifest
-from experiments.contrast_audit import region_weight
+from experiments.contrast_audit import recovery, region_weight
 from experiments.contrast_probes import edited_state, match_regularity
 from experiments.core.field_scoring import load_saved_scores, repair_to_identity_boundary, score, warp_labels
 from experiments.core.inference_metrics import metric_profile_for
@@ -912,6 +912,8 @@ def main():
         for case in ("subject_557__subject_85", "subject_92__subject_478"):
             load_saved_scores(args.source / "IXI/base/pairs" / case)
         args.base_checkpoint, args.out = None, args.out / "recovery"
+        recovery(args)
+        return
     globals()[args.stage](args)
 
 
