@@ -5,9 +5,9 @@ cd "$(git rev-parse --show-toplevel)"
 MODE="${1:-start}"
 RUN_ID="${2:-B_$(date -u +%Y%m%dT%H%M%SZ)}"
 [[ "$RUN_ID" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid RUN_ID"; exit 1; }
-RUN="results/contrasts/$RUN_ID"
+RUN="${CONTRASTS_ROOT:-results/contrasts}/$RUN_ID"
 WORKFLOW="${WORKFLOW:-$(cat "$RUN/workflow.txt" 2>/dev/null || echo main)}"
-[[ "$WORKFLOW" = main || "$WORKFLOW" = followup || "$WORKFLOW" = mechanism || "$WORKFLOW" = learning || "$WORKFLOW" = closure || "$WORKFLOW" = interventions ]] || { echo "Unknown WORKFLOW"; exit 1; }
+[[ "$WORKFLOW" = main || "$WORKFLOW" = followup || "$WORKFLOW" = mechanism || "$WORKFLOW" = factorial ]] || { echo "Unknown WORKFLOW"; exit 1; }
 if [ "$MODE" = stop ]; then
     [ -f "$RUN/runner.pid" ] || { echo "No matching live runner; no process was stopped."; exit 0; }
     read -r pid < "$RUN/runner.pid"
@@ -40,7 +40,6 @@ if [ "$MODE" != _work ]; then
 fi
 exec 9> "$RUN/.lock"
 flock -n 9 || { echo "RUN_ID already active"; exit 1; }
-echo "$$" > "$RUN/runner.pid"
 if [ -f "$RUN/head.txt" ]; then
     [ "$(cat "$RUN/head.txt")" = "$HEAD" ] || { echo "RUN_ID belongs to another HEAD"; exit 1; }
 else
@@ -51,12 +50,6 @@ PARENT="${PARENT_CHECKPOINT:-results/CALIBRATION_20261029T035516Z_78301dd6d80c_m
 DATA="${OASIS_ALL_ROOT:-/data/mooncake/P/OASIS_L2R_2021_task03/All}"
 MANIFEST="${IXI_MANIFEST:-}"
 read -r -a GPU <<< "${GPUS:-0 1 2 3}"
-declare -A seen=()
-for gpu in "${GPU[@]}"; do
-    [[ "$gpu" =~ ^[0-9]+$ ]] && [ -z "${seen[$gpu]:-}" ] || { echo "Invalid/duplicate GPU: $gpu"; exit 1; }
-    seen[$gpu]=1
-done
-[ "${#GPU[@]}" -gt 0 ] && [ -f "$PARENT" ] && [ -d "$DATA" ] || { echo "Missing GPU, parent or OASIS data"; exit 1; }
 ATTEMPT="$(date -u +%Y%m%dT%H%M%SZ)_$$"
 LOGS="$RUN/logs/$ATTEMPT"
 mkdir -p "$LOGS" "$RUN/exit_codes"
@@ -68,14 +61,11 @@ bind() {
         [ "$(cat "$RUN/$1.sha256")" = "$digest" ] || { echo "Changed $1"; return 1; }
     else echo "$digest" > "$RUN/$1.sha256"; fi
 }
-bind parent "$PARENT"
 PIDS=()
 REQUIRED=(pretests check parent b0 b1 b2 summary consensus)
 if [ "$WORKFLOW" = followup ]; then REQUIRED=(pretests prepare profile controls anchor repair smooth summary repair_summary); fi
 if [ "$WORKFLOW" = mechanism ]; then REQUIRED=(pretests prepare controls weights t2 smooth summary lumir_check lumir_profile lumir_train lumir_cert lumir_contrasts); fi
-if [ "$WORKFLOW" = learning ]; then REQUIRED=(pretests preflight profile calibration smoke cost registrations teachers diagnostics students baselines summary); fi
-if [ "$WORKFLOW" = closure ]; then REQUIRED=(pretests preflight targets recovery completion numerics stable_profile stable diagnostics certificates summary); fi
-if [ "$WORKFLOW" = interventions ]; then REQUIRED=(pretests prepare recovery fields collect edits selection select supervision final hybrids summary); fi
+if [ "$WORKFLOW" = factorial ]; then REQUIRED=(pretests prepare profile training evaluation summary); fi
 finish() {
     local code=$? includes=() arm
     trap - EXIT INT
@@ -92,15 +82,21 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+echo "$$" > "$RUN/runner.pid"
 log "RUN_ID=$RUN_ID HEAD=$HEAD GPUS=${GPU[*]} PID=$$ MANIFEST=$MANIFEST"
+declare -A seen=()
+for gpu in "${GPU[@]}"; do
+    [[ "$gpu" =~ ^[0-9]+$ ]] && [ -z "${seen[$gpu]:-}" ] || { echo "Invalid/duplicate GPU: $gpu"; exit 1; }
+    seen[$gpu]=1
+done
+[ "${#GPU[@]}" -gt 0 ] && [ -f "$PARENT" ] && [ -d "$DATA" ] || { echo "Missing GPU, parent or OASIS data"; exit 1; }
+bind parent "$PARENT"
 FREE_DEFAULT=200
 if [ "$WORKFLOW" = followup ]; then FREE_DEFAULT=80; fi
 if [ "$WORKFLOW" = mechanism ]; then FREE_DEFAULT=100; fi
-if [ "$WORKFLOW" = learning ]; then FREE_DEFAULT=160; fi
-if [ "$WORKFLOW" = interventions ]; then FREE_DEFAULT=800; fi
-SPACE_CREDIT_ROOT=""
-if [ "$WORKFLOW" = interventions ]; then SPACE_CREDIT_ROOT="$RUN"; fi
-"$PY" -c 'import shutil,sys; from pathlib import Path; used=sum(p.stat().st_size for p in Path(sys.argv[2]).rglob("*") if p.is_file() and not p.is_symlink()) if sys.argv[2] else 0; sys.exit(shutil.disk_usage("results").free + used < int(sys.argv[1])*1024**3)' "${MIN_FREE_GIB:-$FREE_DEFAULT}" "$SPACE_CREDIT_ROOT"
+if [ "$WORKFLOW" = factorial ]; then FREE_DEFAULT=300; fi
+"$PY" -c 'import shutil,sys; from pathlib import Path; root=Path(sys.argv[2]); used=sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink()) if sys.argv[3]=="factorial" else 0; sys.exit(shutil.disk_usage(root).free + used < int(sys.argv[1])*1024**3)' "${MIN_FREE_GIB:-$FREE_DEFAULT}" "$RUN" "$WORKFLOW"
+
 job() {
     local task=$1 gpu=$2 code=0; shift 2
     if [[ "$task" != prepare && "$task" != preflight && "$task" != summary ]] && [ "$(cat "$RUN/exit_codes/$task.txt" 2>/dev/null || true)" = 0 ]; then log "SKIP $task (completed)"; return 0; fi
@@ -114,331 +110,84 @@ if [ "${PRETESTS:-1}" = 1 ]; then
     TESTS=(tools/analysis/tests/test_contrasts.py tools/analysis/tests/test_contrasts_runner.py tools/analysis/tests/test_precision.py)
     if [ "$WORKFLOW" = followup ]; then TESTS+=(tools/analysis/tests/test_contrast_checks.py tools/analysis/tests/test_repair_checks.py); fi
     if [ "$WORKFLOW" = mechanism ]; then TESTS+=(tools/analysis/tests/test_contrast_checks.py tools/analysis/tests/test_contrast_probes.py tools/analysis/tests/test_representation.py tools/analysis/tests/test_lumir_probes.py tools/analysis/tests/test_lumir.py tools/analysis/tests/test_distributed.py); fi
-    if [ "$WORKFLOW" = learning ]; then TESTS=(tools/analysis/tests/test_matching.py tools/analysis/tests/test_matching_train.py tools/analysis/tests/test_matching_eval.py tools/analysis/tests/test_matching_diagnostics.py tools/analysis/tests/test_contrast_learning.py tools/analysis/tests/test_lpba.py tools/analysis/tests/test_learning_runner.py); fi
-    if [ "$WORKFLOW" = closure ]; then TESTS=(tools/analysis/tests/test_ncc.py tools/analysis/tests/test_matching_eval.py tools/analysis/tests/test_contrast_audit.py tools/analysis/tests/test_closure_runner.py tools/analysis/tests/test_contrast_learning.py tools/analysis/tests/test_repair_checks.py tools/analysis/tests/test_precision.py::test_ncc_mode_cannot_silently_change_on_resume tools/analysis/tests/test_contrasts.py::test_native_trainer_executes_the_paired_step_with_a_fresh_optimizer); fi
-    if [ "$WORKFLOW" = interventions ]; then TESTS=(tools/analysis/tests/test_weight_editing.py tools/analysis/tests/test_interventions_runner.py tools/analysis/tests/test_ncc.py tools/analysis/tests/test_contrasts.py::test_optional_representation_and_dose_preserve_legacy_resume_binding); fi
+    if [ "$WORKFLOW" = factorial ]; then TESTS=(tools/analysis/tests/test_contrast_factorial.py tools/analysis/tests/test_contrast_supervision.py tools/analysis/tests/test_factorial_runner.py tools/analysis/tests/test_contrast_readout.py); fi
     job pretests "" "$PY" -m pytest -q "${TESTS[@]}" \
         tools/analysis/tests/test_run_artifacts.py::RunArtifactsTest::test_failed_run_can_be_packaged_without_site_packages
 else echo 0 > "$RUN/exit_codes/pretests.txt"; log "SKIPPED pretests: PRETESTS=0"; fi
-interventions() {
-    local source="${SOURCE_RUN:-results/contrasts/BC_20261118T105250Z}"
-    local external="${LPBA_MANIFEST:-/data/mooncake/P/LPBA40_prepared/manifest.json}"
-    local status=0 code=0 seed pid fields_pid supervision_pid split lane slot final_suffix=""
-    local -a common=(--out "$RUN" --manifest "$MANIFEST" --external_manifest "$external" --checkpoint "$PARENT" --source "$source" --history_run "${BM_SOURCE_RUN:-results/contrasts/BM_20261113T143420Z}" --oasis_root "$DATA") collect_pids=() selection_pids=() final_pids=() supervised=()
-    [ "${#GPU[@]}" = 4 ] || { log "Interventions require four GPUs"; return 1; }
+factorial() {
+    local n=${#GPU[@]} failed=0 fit_code=0 eval_code=0 slot i name split seed arm lane chunks pid
+    local source="${SOURCE_RUN:-results/contrasts/BW_20261120T205207Z}"
+    local -a common=(--out "$RUN" --manifest "$MANIFEST" --external_manifest "${LPBA_MANIFEST:-/data/mooncake/P/LPBA40_prepared/manifest.json}" --source "$source" --checkpoint "$PARENT" --oasis_root "$DATA")
+    local -a fit=("$PY" -m experiments.contrast_supervision) study=("$PY" -m experiments.contrast_factorial)
+    local -a train_common=(--out "$RUN" --manifest "$MANIFEST" --checkpoint "$PARENT")
+    local -a arms=(b0_s0 b0_s1 b1_s1) pids=() tasks=()
+    [[ $n = 4 || $n = 8 ]] || { log "Factorial dispatch requires 4 or 8 GPUs"; return 1; }
     export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
-    job prepare "" "$PY" -m experiments.weight_interventions prepare "${common[@]}" || return 1
-    bind manifest "$MANIFEST" && bind lpba "$external" || return 1
-    (
-        code=0
-        job recovery "${GPU[2]}" "$PY" -m experiments.weight_interventions recovery "${common[@]}" || code=1
-        job fields "${GPU[2]}" "$PY" -m experiments.weight_interventions fields "${common[@]}" || code=1
-        exit "$code"
-    ) & fields_pid=$!
-    (
-        job dice_calibration "${GPU[3]}" "$PY" -m experiments.contrast_supervision calibrate --out "$RUN" --manifest "$MANIFEST" --checkpoint "$PARENT" --exp "${RUN_ID}_supervised" &&
-        job dice_profile "${GPU[3]}" "$PY" -m experiments.contrast_supervision profile --out "$RUN" --manifest "$MANIFEST" --checkpoint "$PARENT" --exp "${RUN_ID}_supervised_profile" &&
-        job supervision "${GPU[3]}" "$PY" -m experiments.contrast_supervision train --out "$RUN" --manifest "$MANIFEST" --checkpoint "$PARENT" --exp "${RUN_ID}_supervised"
-    ) & supervision_pid=$!
-    for seed in 0 1; do
-        job "collect_s$seed" "${GPU[$seed]}" "$PY" -m experiments.weight_interventions collect "${common[@]}" --seed "$seed" & collect_pids+=($!)
+    job prepare "" "${study[@]}" prepare "${common[@]}" || return 1
+    job profile "${GPU[0]}" "${fit[@]}" profile "${train_common[@]}" --arm b0 --seed 1 --exp "${RUN_ID}_profile" || return 1
+    for i in "${!arms[@]}"; do
+        name=${arms[$i]}
+        job "fit_$name" "${GPU[$i]}" "${fit[@]}" train "${train_common[@]}" --arm "${name%_s*}" --seed "${name##*_s}" --exp "${RUN_ID}_$name" &
+        pids+=($!)
     done
-    code=0
-    for pid in "${collect_pids[@]}"; do wait "$pid" || code=1; done
-    echo "$code" > "$RUN/exit_codes/collect.txt"
-    if [ "$code" = 0 ] && job edits "" "$PY" -m experiments.weight_interventions edits "${common[@]}"; then
-        for seed in 0 1; do
-            job "selection_s$seed" "${GPU[$seed]}" "$PY" -m experiments.weight_interventions selection "${common[@]}" --seed "$seed" & selection_pids+=($!)
-        done
-        code=0
-        for pid in "${selection_pids[@]}"; do wait "$pid" || code=1; done
-        echo "$code" > "$RUN/exit_codes/selection.txt"
-        if [ "$code" != 0 ] || ! job select "" "$PY" -m experiments.weight_interventions select "${common[@]}"; then status=1; fi
-    else status=1; fi
-    if wait "$supervision_pid"; then
-        supervised=(--supervised_checkpoint "results/${RUN_ID}_supervised/ckpt/last.pth")
-        final_suffix="_with_s"
-        job hybrids "${GPU[3]}" "$PY" -m experiments.weight_interventions hybrids "${common[@]}" || status=1
-    else
-        status=1
-        log "HELD supervised readouts: calibration, memory profile or fitting failed; weight and field diagnostics continue"
-        echo 125 > "$RUN/exit_codes/supervision.txt"
-        echo 125 > "$RUN/exit_codes/hybrids.txt"
-    fi
-    if [ -f "$RUN/selection.json" ]; then
-        for lane in 0 1 2; do
-            slot=$lane; [ "$lane" != 2 ] || slot=3
+    for seed in 0 1; do tasks+=("spatial discovery $seed 0 1"); done
+    for name in su_010 su_101; do
+        if [ "$n" = 8 ]; then
+            for split in LPBA OASIS; do tasks+=("endpoint $split $name 0 1"); done
+        fi
+    done
+    factorial_queue() {
+        local start=$1 count=$2 j stage split variant lane chunks code=0 status=0
+        local -a workers=() options=()
+        for ((slot=0; slot<count; slot++)); do
             (
-                code=0
-                for split in sealed IXI LPBA OASIS; do
-                    job "final_${split}_${lane}${final_suffix}" "${GPU[$slot]}" "$PY" -m experiments.weight_interventions final "${common[@]}" "${supervised[@]}" --split "$split" --lane "$lane" --lanes 3 || code=1
+                for ((j=slot; j<${#tasks[@]}; j+=count)); do
+                    read -r stage split variant lane chunks <<< "${tasks[$j]}"
+                    if [ "$stage" = spatial ]; then
+                        options=(--seed "$variant")
+                    else
+                        options=(--model "$variant")
+                    fi
+                    job "${stage}_${split}_${variant}_${lane}" "${GPU[$((start+slot))]}" "${study[@]}" "$stage" "${common[@]}" \
+                        --split "$split" "${options[@]}" --lane "$lane" --lanes "$chunks" || code=1
                 done
                 exit "$code"
-            ) & final_pids+=($!)
+            ) & workers+=($!)
         done
-        code=0
-        for pid in "${final_pids[@]}"; do wait "$pid" || code=1; done
-        echo "$code" > "$RUN/exit_codes/final.txt"
-        [ "$code" = 0 ] || status=1
-    else
-        echo 125 > "$RUN/exit_codes/final.txt"
-        status=1
-    fi
-    wait "$fields_pid" || status=1
-    job summary "" "$PY" -m experiments.weight_interventions summary "${common[@]}" || status=1
-    return "$status"
-}
-if [ "$WORKFLOW" = interventions ]; then
-    failed=0
-    interventions || failed=1
-    log "FINISHED exit=$failed"
-    exit "$failed"
-fi
-closure() {
-    local source="${SOURCE_RUN:-results/contrasts/B_LEARN_20261115T213527Z}"
-    local base="${BASE_B1_CHECKPOINT:-results/BM_20261113T143420Z_b1_s1/ckpt/last.pth}"
-    local b0="${BASE_B0_CHECKPOINT:-results/BM_20261113T143420Z_b0_s1/ckpt/last.pth}"
-    local external="${LPBA_MANIFEST:-/data/mooncake/P/LPBA40_prepared/manifest.json}"
-    local status=0 code=0 index lane count=2 train_lanes=1 train_slot=2 diagnostic_slot=3 pid
-    local -a common=(--manifest "$MANIFEST" --source "$source" --checkpoint "$PARENT" --base_checkpoint "$base" --b0_checkpoint "$b0" --external_manifest "$external" --raw_root "${IXI_RAW_ROOT:-/data/mooncake/P/IXI_raw}" --threads "${PREP_THREADS:-32}") complete_pids=() other_pids=() train_pids=()
-    [ "${#GPU[@]}" = 4 ] || [ "${#GPU[@]}" = 8 ] || { log "Closure requires 4 or 8 GPUs"; return 1; }
-    if [ "${#GPU[@]}" = 8 ]; then count=4; train_lanes=3; train_slot=4; diagnostic_slot=7; fi
-    export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
-    job preflight "" "$PY" -m experiments.contrast_audit preflight "${common[@]}" --out "$RUN" || return 1
-    bind manifest "$MANIFEST" && bind lpba "$external" && bind base "$base" && bind b0 "$b0" || return 1
-    for ((lane=0; lane<count; lane++)); do
-        job "complete_${count}_$lane" "${GPU[$lane]}" "$PY" -m experiments.contrast_audit complete "${common[@]}" --out "$RUN" --lane "$lane" --lanes "$count" & complete_pids+=($!)
+        for pid in "${workers[@]}"; do wait "$pid" || status=1; done
+        return "$status"
+    }
+    factorial_queue 3 "$((n-3))" & local early=$!
+    for pid in "${pids[@]}"; do wait "$pid" || fit_code=1; done
+    echo "$fit_code" > "$RUN/exit_codes/training.txt"
+    wait "$early" || true
+    for seed in 0 1; do
+        [ "$(cat "$RUN/exit_codes/spatial_discovery_${seed}_0.txt")" = 0 ] || eval_code=1
     done
-    (
-        code=0
-        job teacher_audit "${GPU[$diagnostic_slot]}" "$PY" -m experiments.contrast_audit teachers "${common[@]}" --out "$RUN/teacher_audit" || code=1
-        for ds in IXI LPBA OASIS; do
-            case "$ds" in IXI) manifest="$MANIFEST" ;; LPBA) manifest="$external" ;; OASIS) manifest=datasets/splits/oasis_subject_disjoint_v2/pair_manifest.json ;; esac
-            job "solver_$ds" "${GPU[$diagnostic_slot]}" "$PY" -m experiments.contrast_audit solvers "${common[@]}" --dataset "$ds" --manifest "$manifest" --oasis_root "$DATA" --out "$RUN/solver_curves/$ds" || code=1
-        done
-        for family in finetune scratch; do
-            job "regional_$family" "${GPU[$diagnostic_slot]}" "$PY" -m experiments.contrast_audit regional "${common[@]}" --family "$family" --out "$RUN/regional/$family" || code=1
-        done
-        exit "$code"
-    ) & other_pids+=($!)
-    job recovery "${GPU[$train_slot]}" "$PY" -m experiments.contrast_audit recovery "${common[@]}" --out "$RUN/recovery" || status=1
-    if job targets "" "$PY" -m experiments.contrast_audit targets "${common[@]}" --out "$RUN/targets"; then
-        if job numerics "${GPU[$train_slot]}" "$PY" -m experiments.contrast_audit inputs "${common[@]}" --prepared "$RUN/targets" --out "$RUN/numerics" &&
-           job stable_profile "${GPU[$train_slot]}" "$PY" -m experiments.contrast_audit profile "${common[@]}" --prepared "$RUN/targets" --out "$RUN/stable_profile"; then
-            stable_arm() {
-                local name=$1 gpu=$2 kind=${1%_s*} seed=${1##*_s} ds manifest certify code=0
-                local weights="results/${RUN_ID}_$name/ckpt/last.pth" endpoint="$RUN/registration/$name/report.json"
-                job "stable_$name" "$gpu" "$PY" -m experiments.contrast_learning train --manifest "$MANIFEST" --checkpoint "$PARENT" \
-                    --prepared "$RUN/targets" --kind "$kind" --epochs 10 --seed "$seed" --ncc_mode stable \
-                    --exp "${RUN_ID}_$name" --workers 8 --out "$RUN/registration/$name" || return 1
-                job "raw_$name" "$gpu" "$PY" -m experiments.eval_matching evaluate --manifest "$MANIFEST" --base_checkpoint "$weights" \
-                    --endpoint "$endpoint" --save_raw --out "$RUN/stable/raw/$name" || return 1
-                job "cert_$name" "$gpu" "$PY" -m experiments.eval_matching evaluate --manifest "$MANIFEST" --base_checkpoint "$weights" \
-                    --endpoint "$endpoint" --raw_from "$RUN/stable/raw/$name" --save_raw --certify 1 --out "$RUN/stable/IXI/$name" || code=1
-                if [[ "$kind" = b0 || "$kind" = b1 ]]; then
-                    for ds in LPBA OASIS; do
-                        manifest="$external"; [ "$ds" != OASIS ] || manifest=datasets/splits/oasis_subject_disjoint_v2/pair_manifest.json
-                        job "eval_${ds}_$name" "$gpu" "$PY" -m experiments.eval_matching evaluate --dataset "$ds" --manifest "$manifest" \
-                            --oasis_root "$DATA" --base_checkpoint "$weights" --endpoint "$endpoint" --out "$RUN/stable/$ds/$name" || code=1
-                    done
-                fi
-                return "$code"
-            }
-            for ((lane=0; lane<train_lanes; lane++)); do
-                (
-                    code=0; names=(b0_s0 b1_s0 normalised_t1_s0 resampled_t1_s0 shuffled_t2_s0 b0_s1 b1_s1)
-                    for ((index=lane; index<${#names[@]}; index+=train_lanes)); do
-                        stable_arm "${names[$index]}" "${GPU[$((train_slot+lane))]}" || code=1
-                    done
-                    exit "$code"
-                ) & train_pids+=($!)
-            done
-        else
-            log "HELD stable trainings: numerical audit or native training profile failed"
-            echo 125 > "$RUN/exit_codes/stable.txt"; status=1
-        fi
-    else
-        log "HELD stable trainings: targets unavailable"
-        echo 125 > "$RUN/exit_codes/stable.txt"; status=1
-    fi
-    code=0; for pid in "${complete_pids[@]}"; do wait "$pid" || code=1; done
-    echo "$code" > "$RUN/exit_codes/completion.txt"; [ "$code" = 0 ] || status=1
-    code=0; for pid in "${other_pids[@]}"; do wait "$pid" || code=1; done
-    echo "$code" > "$RUN/exit_codes/diagnostics.txt"; [ "$code" = 0 ] || status=1
-    if [ "${#train_pids[@]}" -gt 0 ]; then
-        code=0; for pid in "${train_pids[@]}"; do wait "$pid" || code=1; done
-        echo "$code" > "$RUN/exit_codes/stable.txt"; [ "$code" = 0 ] || status=1
-    fi
-    job certificates "${GPU[0]}" "$PY" -m experiments.contrast_audit certificates "${common[@]}" \
-        --completion_root "$RUN" --seqvp_root "${SEQVP_ROOT:-/data/mooncake/P/seq_vp_3d}" --out "$RUN/certificates" || status=1
-    job summary "" "$PY" -m experiments.contrast_audit summary "${common[@]}" --out "$RUN" || status=1
-    return "$status"
-}
-if [ "$WORKFLOW" = closure ]; then
-    failed=0
-    closure || failed=1
-    log "FINISHED exit=$failed"
-    exit "$failed"
-fi
-learning() {
-    local source="${SOURCE_RUN:-results/contrasts/B_CHECK_20261110T211549Z}"
-    local bm="${BM_SOURCE_RUN:-results/contrasts/BM_20261113T143420Z}"
-    local base="${BASE_B1_CHECKPOINT:-results/BM_20261113T143420Z_b1_s1/ckpt/last.pth}"
-    local b0="${BASE_B0_CHECKPOINT:-results/BM_20261113T143420Z_b0_s1/ckpt/last.pth}"
-    local external="${LPBA_MANIFEST:-/data/mooncake/P/LPBA40_prepared/manifest.json}"
-    local stride=1 code status=0 slot pid group name ds
-    local -a common=(--manifest "$MANIFEST") arms=(base parent fine_b0 scratch_b0 scratch_b1 resampled_t1 shuffled_t2 t1_value t1_solver paired_value paired_solver paired_solver_small paired_solver_half) names weights
-    [ "${#GPU[@]}" = 4 ] || [ "${#GPU[@]}" = 8 ] || { log "Learning dispatch requires 4 or 8 GPUs"; return 1; }
-    export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
-    job preflight "" "$PY" -m experiments.contrast_learning preflight "${common[@]}" --checkpoint "$PARENT" \
-        --source "$source" --bm_source "$bm" --base_checkpoint "$base" --b0_checkpoint "$b0" \
-        --external_manifest "$external" --out "$RUN" || return 1
-    bind manifest "$MANIFEST" && bind lpba "$external" && bind base "$base" && bind b0 "$b0" || return 1
-    job profile_student_1 "${GPU[0]}" "$PY" -m experiments.train_matching profile "${common[@]}" \
-        --kind student --mode solver --source paired --base_checkpoint "$base" --stride 1 \
-        --out "$RUN/profile_student_1" --max_peak_gib 60 || return 1
-    echo "$stride" > "$RUN/stride.txt"
-    job profile_teacher "${GPU[0]}" "$PY" -m experiments.train_matching profile "${common[@]}" \
-        --kind teacher --source paired --stride "$stride" --out "$RUN/profile_teacher" || return 1
-    echo 0 > "$RUN/exit_codes/profile.txt"
-    job calibration "${GPU[0]}" "$PY" -m experiments.matching_diagnostics calibrate "${common[@]}" \
-        --stride 1 --out "$RUN/calibration" || return 1
-    bind calibration "$RUN/calibration/calibration.json" || return 1
-    job smoke_teacher "${GPU[0]}" "$PY" -m experiments.train_matching teacher "${common[@]}" \
-        --source paired --stride "$stride" --updates 2 --save_every 2 --log_every 1 --out "$RUN/smoke/teacher" || return 1
-    job smoke_student "${GPU[0]}" "$PY" -m experiments.train_matching student "${common[@]}" --source paired \
-        --mode solver --stride "$stride" --updates 2 --save_every 2 --log_every 1 --teacher "$RUN/smoke/teacher/ckpt/last.pth" \
-        --base_checkpoint "$base" --calibration "$RUN/calibration/calibration.json" --out "$RUN/smoke/student" || return 1
-    job smoke_ixi "${GPU[0]}" "$PY" -m experiments.eval_matching evaluate --dataset IXI "${common[@]}" \
-        --base_checkpoint "$base" --metric_checkpoint "$RUN/smoke/student/ckpt/last.pth" --certify 1 --limit 1 --out "$RUN/smoke/IXI" || return 1
-    job smoke_lpba "${GPU[0]}" "$PY" -m experiments.eval_matching evaluate --dataset LPBA --manifest "$external" \
-        --base_checkpoint "$base" --metric_checkpoint "$RUN/smoke/student/ckpt/last.pth" --limit 1 --out "$RUN/smoke/LPBA" || return 1
-    job smoke_half "${GPU[0]}" "$PY" -m experiments.eval_matching evaluate --dataset IXI "${common[@]}" \
-        --base_checkpoint "$base" --metric_checkpoint "$RUN/smoke/student/ckpt/last.pth" \
-        --descriptor_stride 2 --limit 1 --out "$RUN/smoke/half" || return 1
-    job smoke_oasis "${GPU[0]}" "$PY" -m experiments.eval_matching evaluate --dataset OASIS \
-        --manifest datasets/splits/oasis_subject_disjoint_v2/pair_manifest.json --oasis_root "$DATA" \
-        --base_checkpoint "$base" --metric_checkpoint "$RUN/smoke/student/ckpt/last.pth" --limit 1 --out "$RUN/smoke/OASIS" || return 1
-    echo 0 > "$RUN/exit_codes/smoke.txt"
-    job ctcf_profile "${GPU[0]}" "$PY" -m experiments.contrast_diagnostics profile "${common[@]}" --checkpoint "$PARENT" \
-        --source "$source" --out "$RUN/ctcf_profile" --exp "${RUN_ID}_profile" --workers 8 --benchmark 1 || return 1
-    job cost "" "$PY" -m experiments.contrast_learning cost --out "$RUN" || return 1
-    job prepare "" "$PY" -m experiments.contrast_learning prepare "${common[@]}" --checkpoint "$PARENT" \
-        --source "$source" --raw-root "${IXI_RAW_ROOT:-/data/mooncake/P/IXI_raw}" --threads "${PREP_THREADS:-32}" --out "$RUN/targets" || status=1
-    evaluate_learning() {
-        local name=$1 gpu=$2 weights=$3 metric=${4:-} endpoint=${5:-} ds manifest certify controls=0 failed=0
-        local -a options=(--base_checkpoint "$weights")
-        [ -z "$metric" ] || options+=(--metric_checkpoint "$metric")
-        [ -z "$endpoint" ] || options+=(--endpoint "$endpoint")
-        [ "$name" != paired_solver_half ] || options+=(--descriptor_stride 2)
-        [ "$name" != paired_solver ] || controls=1
-        for ds in IXI LPBA OASIS; do
-            certify=0
-            case "$ds" in
-                IXI) manifest="$MANIFEST"; certify=1 ;;
-                LPBA) manifest="$external" ;;
-                OASIS) manifest=datasets/splits/oasis_subject_disjoint_v2/pair_manifest.json ;;
-            esac
-            job "eval_${ds}_$name" "$gpu" "$PY" -m experiments.eval_matching evaluate --dataset "$ds" --manifest "$manifest" \
-                --oasis_root "$DATA" "${options[@]}" --out "$RUN/$ds/$name" --certify "$certify" \
-                --controls "$([ "$ds" = IXI ] && echo "$controls" || echo 0)" || failed=1
-        done
-        return "$failed"
-    }
-    registration_learning() {
-        local name=$1 gpu=$2
-        if [[ "$name" != scratch_* ]] && [ "$(cat "$RUN/exit_codes/prepare.txt" 2>/dev/null)" != 0 ]; then
-            log "HELD $name: auxiliary targets unavailable"; echo 125 > "$RUN/exit_codes/$name.txt"; return 1
-        fi
-        job "$name" "$gpu" "$PY" -m experiments.contrast_learning train "${common[@]}" --checkpoint "$PARENT" \
-            --prepared "$RUN/targets" --kind "$name" --exp "${RUN_ID}_$name" --workers 8 --out "$RUN/registration/$name" || return 1
-        evaluate_learning "$name" "$gpu" "results/${RUN_ID}_$name/ckpt/last.pth" "" "$RUN/registration/$name/report.json"
-    }
-    matching_learning() {
-        local name=$1 gpu=$2 family=${1%_*} mode=${1##*_} width=16
-        if [ "$name" = paired_solver_small ]; then family=paired; mode=solver; width=8; fi
-        job "$name" "$gpu" "$PY" -m experiments.train_matching student "${common[@]}" --source "$family" --mode "$mode" \
-            --teacher "$RUN/teachers/$family/ckpt/last.pth" --base_checkpoint "$base" --stride "$stride" --width "$width" \
-            --calibration "$RUN/calibration/calibration.json" --out "$RUN/matching/$name" || return 1
-        evaluate_learning "$name" "$gpu" "$base" "$RUN/matching/$name/ckpt/last.pth"
-    }
-    family_learning() {
-        local family=$1 first=$2 second=$3 code=0 child
-        job "teacher_$family" "$first" "$PY" -m experiments.train_matching teacher "${common[@]}" \
-            --source "$family" --stride "$stride" --out "$RUN/teachers/$family" || return 1
-        job "diagnostics_$family" "$first" "$PY" -m experiments.matching_diagnostics teacher "${common[@]}" \
-            --teacher "$RUN/teachers/$family/ckpt/last.pth" --base_checkpoint "$base" \
-            --out "$RUN/teacher_diagnostics/$family" || code=1
-        if [ "$first" = "$second" ]; then
-            matching_learning "${family}_value" "$first" || code=1
-            matching_learning "${family}_solver" "$first" || code=1
-        else
-            matching_learning "${family}_value" "$first" & child=$!
-            matching_learning "${family}_solver" "$second" || code=1
-            wait "$child" || code=1
-        fi
-        if [ "$family" = paired ]; then
-            matching_learning paired_solver_small "$first" || code=1
-            if [ "$(cat "$RUN/exit_codes/paired_solver.txt" 2>/dev/null || true)" = 0 ]; then
-                evaluate_learning paired_solver_half "$first" "$base" "$RUN/matching/paired_solver/ckpt/last.pth" || code=1
-            else
-                log "HELD paired_solver_half: trained main checkpoint unavailable"
-            fi
-        fi
-        return "$code"
-    }
-    PIDS=()
-    for slot in 0 1; do
-        ( names=(scratch_b0 scratch_b1); registration_learning "${names[$slot]}" "${GPU[$slot]}" ) & PIDS+=($!)
-    done
-    if [ "${#GPU[@]}" = 8 ]; then
-        registration_learning resampled_t1 "${GPU[2]}" & PIDS+=($!)
-        registration_learning shuffled_t2 "${GPU[3]}" & PIDS+=($!)
-        family_learning t1 "${GPU[4]}" "${GPU[5]}" & PIDS+=($!)
-        family_learning paired "${GPU[6]}" "${GPU[7]}" & PIDS+=($!)
-    else
-        ( code=0; registration_learning resampled_t1 "${GPU[2]}" || code=1; family_learning t1 "${GPU[2]}" "${GPU[2]}" || code=1; exit "$code" ) & PIDS+=($!)
-        ( code=0; registration_learning shuffled_t2 "${GPU[3]}" || code=1; family_learning paired "${GPU[3]}" "${GPU[3]}" || code=1; exit "$code" ) & PIDS+=($!)
-    fi
-    for pid in "${PIDS[@]}"; do wait "$pid" || status=1; done
-    for group in registrations teachers diagnostics students; do
-        code=0
-        case "$group" in
-            registrations) names=(scratch_b0 scratch_b1 resampled_t1 shuffled_t2) ;;
-            teachers) names=(teacher_t1 teacher_paired) ;;
-            diagnostics) names=(diagnostics_t1 diagnostics_paired) ;;
-            students) names=(t1_value t1_solver paired_value paired_solver paired_solver_small) ;;
-        esac
-        for name in "${names[@]}"; do
-            [ "$(cat "$RUN/exit_codes/$name.txt" 2>/dev/null || true)" = 0 ] || code=1
-            if [ "$group" = students ] || [ "$group" = registrations ]; then
-                for ds in IXI LPBA OASIS; do
-                    [ "$(cat "$RUN/exit_codes/eval_${ds}_$name.txt" 2>/dev/null || true)" = 0 ] || code=1
-                done
+    tasks=()
+    for ((lane=0; lane<8; lane++)); do
+        for seed in 0 1; do
+            if [ "$(cat "$RUN/exit_codes/spatial_discovery_${seed}_0.txt")" = 0 ]; then
+                tasks+=("spatial selection $seed $lane 8")
             fi
         done
-        if [ "$group" = students ]; then
-            for ds in IXI LPBA OASIS; do
-                [ "$(cat "$RUN/exit_codes/eval_${ds}_paired_solver_half.txt" 2>/dev/null || true)" = 0 ] || code=1
-            done
-        fi
-        echo "$code" > "$RUN/exit_codes/$group.txt"
     done
-    PIDS=()
-    for slot in 0 1 2; do
-        ( names=(base parent fine_b0); weights=("$base" "$PARENT" "$b0"); evaluate_learning "${names[$slot]}" "${GPU[$slot]}" "${weights[$slot]}" ) & PIDS+=($!)
+    # Equal-sized shard groups distribute each costly model/cohort over all four or eight devices.
+    for name in dice_b0_s0 dice_b0_s1 dice_b1_s1 su_010 su_101; do
+        if [[ "$name" = dice_* ]] && [ "$(cat "$RUN/exit_codes/fit_${name#dice_}.txt")" != 0 ]; then continue; fi
+        for split in sealed IXI LPBA OASIS; do
+            chunks=1; [[ "$split" != IXI && "$split" != sealed ]] || chunks=8
+            for ((lane=0; lane<chunks; lane++)); do tasks+=("endpoint $split $name $lane $chunks"); done
+        done
     done
-    code=0
-    for pid in "${PIDS[@]}"; do wait "$pid" || code=1; done
-    echo "$code" > "$RUN/exit_codes/baselines.txt"
-    [ "$code" = 0 ] || status=1
-    job learning_summary "" "$PY" -m experiments.contrast_learning report --source "$source" --evaluations_root "$RUN/IXI" --out "$RUN" || status=1
-    job summary "" "$PY" -m experiments.eval_matching report --out "$RUN" --required_arms "${arms[@]}" || status=1
-    return "$status"
+    factorial_queue 0 "$n" || eval_code=1
+    echo "$eval_code" > "$RUN/exit_codes/evaluation.txt"
+    job summary "" "${study[@]}" summary "${common[@]}" || failed=1
+    [ "$fit_code" = 0 ] && [ "$eval_code" = 0 ] && [ "$failed" = 0 ]
 }
-if [ "$WORKFLOW" = learning ]; then
+if [ "$WORKFLOW" = factorial ]; then
     failed=0
-    learning || failed=1
+    factorial || failed=1
     log "FINISHED exit=$failed"
     exit "$failed"
 fi

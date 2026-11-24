@@ -57,8 +57,7 @@ def test_stable_ncc_survives_cuda_bf16_autocast_without_changing_precision():
 
 
 def test_stable_ncc_through_the_actual_training_sampler_preserves_legacy_gradient_units():
-    from models.Matching import sample_voxels, voxel_grid
-    from utils.field import legacy_sampling_displacement
+    from utils.field import _warp, legacy_sampling_displacement
     from utils.spatial import RegisterModel
 
     torch.manual_seed(31)
@@ -68,7 +67,7 @@ def test_stable_ncc_through_the_actual_training_sampler_preserves_legacy_gradien
     sampler = RegisterModel(shape)
     warped = sampler((moving, raw))
     psi = legacy_sampling_displacement(raw).detach().requires_grad_(True)
-    canonical = sample_voxels(moving, voxel_grid(shape, dtype=torch.double) + psi, padding="zeros")
+    canonical = _warp(moving, psi)
     torch.testing.assert_close(warped, canonical, atol=1e-14, rtol=1e-12)
     stable = NCCVxm(win=(3, 3, 3), mode="stable")
     actual, other = stable(warped, fixed), stable(canonical, fixed)
