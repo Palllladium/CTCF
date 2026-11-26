@@ -7,7 +7,7 @@ RUN_ID="${2:-B_$(date -u +%Y%m%dT%H%M%SZ)}"
 [[ "$RUN_ID" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid RUN_ID"; exit 1; }
 RUN="${CONTRASTS_ROOT:-results/contrasts}/$RUN_ID"
 WORKFLOW="${WORKFLOW:-$(cat "$RUN/workflow.txt" 2>/dev/null || echo main)}"
-[[ "$WORKFLOW" = main || "$WORKFLOW" = followup || "$WORKFLOW" = mechanism || "$WORKFLOW" = factorial ]] || { echo "Unknown WORKFLOW"; exit 1; }
+[[ "$WORKFLOW" = main || "$WORKFLOW" = followup || "$WORKFLOW" = mechanism || "$WORKFLOW" = factorial || "$WORKFLOW" = boundary ]] || { echo "Unknown WORKFLOW"; exit 1; }
 if [ "$MODE" = stop ]; then
     [ -f "$RUN/runner.pid" ] || { echo "No matching live runner; no process was stopped."; exit 0; }
     read -r pid < "$RUN/runner.pid"
@@ -66,6 +66,7 @@ REQUIRED=(pretests check parent b0 b1 b2 summary consensus)
 if [ "$WORKFLOW" = followup ]; then REQUIRED=(pretests prepare profile controls anchor repair smooth summary repair_summary); fi
 if [ "$WORKFLOW" = mechanism ]; then REQUIRED=(pretests prepare controls weights t2 smooth summary lumir_check lumir_profile lumir_train lumir_cert lumir_contrasts); fi
 if [ "$WORKFLOW" = factorial ]; then REQUIRED=(pretests prepare profile training evaluation summary); fi
+if [ "$WORKFLOW" = boundary ]; then REQUIRED=(pretests prepare anchor decision summary); fi
 finish() {
     local code=$? includes=() arm
     trap - EXIT INT
@@ -89,13 +90,13 @@ for gpu in "${GPU[@]}"; do
     [[ "$gpu" =~ ^[0-9]+$ ]] && [ -z "${seen[$gpu]:-}" ] || { echo "Invalid/duplicate GPU: $gpu"; exit 1; }
     seen[$gpu]=1
 done
-[ "${#GPU[@]}" -gt 0 ] && [ -f "$PARENT" ] && [ -d "$DATA" ] || { echo "Missing GPU, parent or OASIS data"; exit 1; }
-bind parent "$PARENT"
+[ "${#GPU[@]}" -gt 0 ] && { [ "$WORKFLOW" = boundary ] || { [ -f "$PARENT" ] && [ -d "$DATA" ]; }; } || { echo "Missing GPU, parent or OASIS data"; exit 1; }
+[ "$WORKFLOW" = boundary ] || bind parent "$PARENT"
 FREE_DEFAULT=200
 if [ "$WORKFLOW" = followup ]; then FREE_DEFAULT=80; fi
 if [ "$WORKFLOW" = mechanism ]; then FREE_DEFAULT=100; fi
 if [ "$WORKFLOW" = factorial ]; then FREE_DEFAULT=300; fi
-"$PY" -c 'import shutil,sys; from pathlib import Path; root=Path(sys.argv[2]); used=sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink()) if sys.argv[3]=="factorial" else 0; sys.exit(shutil.disk_usage(root).free + used < int(sys.argv[1])*1024**3)' "${MIN_FREE_GIB:-$FREE_DEFAULT}" "$RUN" "$WORKFLOW"
+"$PY" -c 'import shutil,sys; from pathlib import Path; root=Path(sys.argv[2]); used=sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink()) if sys.argv[3] in ("factorial","boundary") else 0; sys.exit(shutil.disk_usage(root).free + used < int(sys.argv[1])*1024**3)' "${MIN_FREE_GIB:-$FREE_DEFAULT}" "$RUN" "$WORKFLOW"
 
 job() {
     local task=$1 gpu=$2 code=0; shift 2
@@ -111,9 +112,40 @@ if [ "${PRETESTS:-1}" = 1 ]; then
     if [ "$WORKFLOW" = followup ]; then TESTS+=(tools/analysis/tests/test_contrast_checks.py tools/analysis/tests/test_repair_checks.py); fi
     if [ "$WORKFLOW" = mechanism ]; then TESTS+=(tools/analysis/tests/test_contrast_checks.py tools/analysis/tests/test_contrast_probes.py tools/analysis/tests/test_representation.py tools/analysis/tests/test_lumir_probes.py tools/analysis/tests/test_lumir.py tools/analysis/tests/test_distributed.py); fi
     if [ "$WORKFLOW" = factorial ]; then TESTS=(tools/analysis/tests/test_contrast_factorial.py tools/analysis/tests/test_contrast_supervision.py tools/analysis/tests/test_factorial_runner.py tools/analysis/tests/test_contrast_readout.py); fi
+    if [ "$WORKFLOW" = boundary ]; then TESTS=(tools/analysis/tests/test_contrast_boundary.py); fi
     job pretests "" "$PY" -m pytest -q "${TESTS[@]}" \
         tools/analysis/tests/test_run_artifacts.py::RunArtifactsTest::test_failed_run_can_be_packaged_without_site_packages
 else echo 0 > "$RUN/exit_codes/pretests.txt"; log "SKIPPED pretests: PRETESTS=0"; fi
+if [ "$WORKFLOW" = boundary ]; then
+    n=${#GPU[@]}
+    [[ "$n" = 4 || "$n" = 8 ]] || exit 1
+    cmd=("$PY" -m experiments.contrast_boundary_eval)
+    opts=(--out "$RUN" --manifest "$MANIFEST" --source "${SOURCE_RUN:?Set BF source directory}")
+    bind manifest "$MANIFEST"
+    job prepare "" "${cmd[@]}" prepare "${opts[@]}"
+    job anchor "${GPU[0]}" "${cmd[@]}" anchor "${opts[@]}"
+    for split in discovery selection sealed IXI; do
+        if [ "$split" = sealed ]; then job decision "" "${cmd[@]}" decision "${opts[@]}"; fi
+        if [[ "$split" = sealed || "$split" = IXI ]] && [ -f "$RUN/followup.txt" ] && ! grep -q "[[:alnum:]]" "$RUN/followup.txt"; then log "SKIP $split (selection criterion)"; continue; fi
+        pids=()
+        for ((slot=0;slot<n;slot++)); do
+            (
+                for ((i=slot;i<16;i+=n)); do
+                    seed=$((i/8))
+                    lane=$((i%8))
+                    job "${split}_${seed}_${lane}" "${GPU[slot]}" "${cmd[@]}" evaluate "${opts[@]}" --split "$split" --seed "$seed" --lane "$lane" --lanes 8 || exit 1
+                done
+            ) &
+            pids+=($!)
+        done
+        failed=0
+        for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+        [ "$failed" = 0 ] || exit 1
+    done
+    job summary "" "${cmd[@]}" summary "${opts[@]}"
+    log "FINISHED exit=0"
+    exit 0
+fi
 factorial() {
     local n=${#GPU[@]} failed=0 fit_code=0 eval_code=0 slot i name split seed arm lane chunks pid
     local source="${SOURCE_RUN:-results/contrasts/BW_20261120T205207Z}"
