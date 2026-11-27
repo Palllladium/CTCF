@@ -2,7 +2,7 @@ import json
 
 import torch
 
-from tools.analysis.certify_psi import check_collection
+from tools.analysis.certificate.certify_psi import check_collection
 from utils.cert_exact import certify_flow_exact
 from utils.field import legacy_sampling_displacement
 from utils.field_io import save_flow_npz_atomic

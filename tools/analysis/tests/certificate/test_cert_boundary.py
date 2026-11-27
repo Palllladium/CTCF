@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from tools.analysis import materialize_psi
+from tools.analysis.certificate import materialize_psi
 from utils.cert_boundary import boundary_report, global_verdict
 from utils.cert_exact import certify_flow_exact
 from utils.field import legacy_sampling_displacement

@@ -37,7 +37,7 @@ echo "=== generate ${METHOD}: limit=${LIMIT} profile=${PROFILE} ==="
   --out "$OUT" "${force_flag[@]}"
 
 echo "=== audit canonical fields (float64 screen; exact report follows) ==="
-"$PYBIN" tools/analysis/field_audit.py \
+"$PYBIN" tools/analysis/certificate/field_audit.py \
   --flows "$OUT/flows" --manifest "$OUT/manifest.json" --paths "$PROFILE" --source canonical --ds OASIS \
   --device "cuda:${GPU}" --repair "$REPAIR" --limit "$LIMIT" --eps 0.001 --work-eps 0.0011 --out "$AUDIT"
 
@@ -65,7 +65,7 @@ if [[ "$LIMIT" != "0" ]]; then
   "$PYBIN" tools/analysis/generate_external_fields.py \
     --method "$METHOD" --paths "$PROFILE" --device "cuda:${GPU}" --limit "$LIMIT" --expected-count "$EXPECTED" \
     --out "$REPEAT_OUT" "${force_flag[@]}"
-  "$PYBIN" tools/analysis/field_audit.py \
+  "$PYBIN" tools/analysis/certificate/field_audit.py \
     --flows "$REPEAT_OUT/flows" --manifest "$REPEAT_OUT/manifest.json" --paths "$PROFILE" --source canonical \
     --ds OASIS --device "cuda:${GPU}" --repair 0 --limit "$LIMIT" --eps 0.001 --work-eps 0.0011 \
     --out "$REPEAT_AUDIT"

@@ -17,5 +17,5 @@ EPS="${EPS:-0.001}"
 export PYTHONPATH="${PYTHONPATH:+${PYTHONPATH}:}$(pwd)"
 
 echo "########## Certify deployed Psi | flows=$FLOWS | eps=$EPS ##########"
-"${PYBIN}" tools/analysis/materialize_psi.py --flows "$FLOWS" --out "$OUT/flows" --eps "$EPS" --report "$OUT/global_psi.json"
+"${PYBIN}" tools/analysis/certificate/materialize_psi.py --flows "$FLOWS" --out "$OUT/flows" --eps "$EPS" --report "$OUT/global_psi.json"
 echo ">>> deployed-Psi certificate: $OUT/global_psi.json"

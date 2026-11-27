@@ -8,7 +8,7 @@ Every per_case.csv now carries three counts of the same folds on the same field:
 This reports their disagreement across every scored configuration, and runs paired
 Wilcoxon + Hodges-Lehmann of each fold count against a baseline checkpoint.
 
-    python tools/analysis/fold_metric_report.py \
+    python tools/analysis/certificate/fold_metric_report.py \
         --inference-dir results/SEDM/inference \
         --baseline results/tto2/RS_SWIN_OASIS__none \
         --out results/SEDM/summary/fold_metric_report.md
@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from tools.analysis.compute_stats import benjamini_hochberg, hodges_lehmann_paired
 
 CENTRAL, CORNERS, DIGITAL, NDV = (

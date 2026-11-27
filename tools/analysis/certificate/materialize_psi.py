@@ -2,7 +2,7 @@
 
 The CTCF SpatialTransformer normalizes by (N_j-1) and samples with align_corners=False, so a stored canonical flow
 u is read at Psi_j = N_j/(N_j-1) * Phi_j - 1/2 = A o Phi, with Phi(x) = x + u(x) and A an orientation-preserving
-diagonal affine (the transform of tools/analysis/field_audit.py:_materialize_ctcf_legacy_sampler).
+diagonal affine (the transform of tools/analysis/certificate/field_audit.py:_materialize_ctcf_legacy_sampler).
 With --report every saved field is reloaded and checked twice on the same bytes: utils.cert_exact decides the
 cellwise Bernstein predicate of its trilinear interpolant, and utils.cert_boundary decides whether its boundary
 values are separable and strictly monotone. Only both together give a global homeomorphism of that interpolant
@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from utils.cert_boundary import boundary_report, global_verdict
 from utils.cert_exact import certify_flow_exact
 from utils.field import legacy_sampling_displacement

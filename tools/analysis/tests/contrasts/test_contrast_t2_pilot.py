@@ -8,8 +8,8 @@ import torch
 from experiments.contrast_t2_pilot import count_events, decision, premise, summary
 from experiments.contrast_t2_signal import full_window_mask, select_windows, shuffled_windows, t2_windows, weighted_ncc
 from tools.analysis.run_artifacts import atomic_write_json
-from tools.analysis.tests.contrast_runner_fixture import calls, contrast_dispatch as contrast_dispatch
-from tools.analysis.tests.test_lumir_runner import dispatch as dispatch
+from tools.analysis.tests.contrasts.contrast_runner_fixture import calls, contrast_dispatch as contrast_dispatch
+from tools.analysis.tests.runner_fixture import dispatch as dispatch
 from utils.losses import NCCVxm
 
 

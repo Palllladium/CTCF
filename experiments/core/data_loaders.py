@@ -271,7 +271,7 @@ def loaders_baseline(args, ixi_flip_axes: tuple[int, ...] = (1, 2, 3)) -> tuple[
 def ixi_flip_axes_for(ds) -> tuple[int, ...]:
     """RandomFlip axes for [C, D, H, W] arrays.
 
-    IXI returns (0,) = channel axis (size 1) РІвЂ вЂ™ no effective spatial flip (atlas pairs are
+    IXI returns (0,) = channel axis (size 1) → no effective spatial flip (atlas pairs are
     kept in canonical orientation); other datasets flip all three spatial axes (1, 2, 3).
     """
     if str(ds).upper() == "IXI":

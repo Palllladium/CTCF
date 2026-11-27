@@ -98,7 +98,7 @@ job() {
     return "$code"
 }
 if [ "${PRETESTS:-1}" = 1 ]; then
-    TESTS=(tools/analysis/tests/test_contrast_t2_pilot.py)
+    TESTS=(tools/analysis/tests/contrasts/test_contrast_t2_pilot.py)
     job pretests "" "$PY" -m pytest -q "${TESTS[@]}" \
         tools/analysis/tests/test_run_artifacts.py::RunArtifactsTest::test_failed_run_can_be_packaged_without_site_packages
 else echo 0 > "$RUN/exit_codes/pretests.txt"; log "SKIPPED pretests: PRETESTS=0"; fi

@@ -149,7 +149,7 @@ if command -v nvidia-smi >/dev/null; then nvidia-smi topo -m > "$ATTEMPT/gpu_top
 if command -v nvidia-smi >/dev/null; then nvidia-smi > "$ATTEMPT/gpu_state.txt" 2>&1 || true; fi
 if [ "$PRETESTS" = 1 ]; then
     step pretests env CUDA_VISIBLE_DEVICES="-1" "$PY" -m pytest -q -p no:cacheprovider \
-        tools/analysis/tests/test_lumir.py tools/analysis/tests/test_precision.py tools/analysis/tests/test_distributed.py
+        tools/analysis/tests/lumir/test_lumir.py tools/analysis/tests/test_precision.py tools/analysis/tests/lumir/test_distributed.py
 else
     echo "[lumir] SKIPPED pretests: PRETESTS=0" | tee "$ATTEMPT/pretests.log"
 fi

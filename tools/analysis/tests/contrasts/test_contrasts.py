@@ -25,7 +25,7 @@ from models.CTCF import model as cascade
 from models.CTCF.configs import CONFIGS
 from models.CTCF.stages import FlowRefiner3D
 from models.TransMorph_DCA.model import SpatialTransformer as ModelWarp
-from tools.analysis.prepare_ixi import (
+from tools.analysis.preparation.prepare_ixi import (
     AFFINE_STARTS,
     PREPARATION_RECIPE,
     calibrate,
@@ -41,8 +41,8 @@ from tools.analysis.prepare_ixi import (
     rigid_motion,
 )
 from tools.analysis.run_artifacts import sha256_file
+from tools.analysis.tests.contrasts.tiny_l2 import TinyL2
 from utils import NCCVxm, RegisterModel
-from utils.spatial import SpatialTransformer
 
 
 @pytest.fixture(autouse=True)
@@ -51,28 +51,6 @@ def small_cpu_pool():
     torch.set_num_threads(2)
     yield
     torch.set_num_threads(previous)
-
-
-class TinyL2(nn.Module):
-    """Exercise all three Mamba input-kernel names without its CUDA-only selective scan."""
-
-    def __init__(self, config):
-        super().__init__()
-        self.model = nn.Module()
-        self.model.transformer = nn.Module()
-        self.model.transformer.patch_embed = nn.Module()
-        channels = 2 * config.image_channels
-        self.model.transformer.patch_embed.proj = nn.Conv3d(channels, 3, 1)
-        self.model.c1 = nn.Sequential(nn.Conv3d(channels, 3, 1))
-        self.model.c2 = nn.Sequential(nn.Conv3d(channels, 3, 1))
-        self.st = SpatialTransformer(config.img_size)
-
-    def forward(self, mov, fix, init_flow=None, return_all_flows=False):
-        inputs = torch.cat((mov, fix), 1)
-        flow = 0.01 * (self.model.transformer.patch_embed.proj(inputs) + self.model.c1(inputs) + self.model.c2(inputs))
-        if init_flow is not None:
-            flow = flow + init_flow
-        return self.st(mov, flow), flow
 
 
 def test_expansion_preserves_nontrivial_parent_and_new_inputs_receive_gradients(monkeypatch, tmp_path):
@@ -454,7 +432,7 @@ def test_rigid_registration_starts_from_headers_and_reports_center_motion(monkey
     moving.SetOrigin((100, -300, 200))
     method = MagicMock()
     method.Execute.side_effect = lambda *_: method.SetInitialTransform.call_args.args[0]
-    monkeypatch.setattr("tools.analysis.prepare_ixi.sitk.ImageRegistrationMethod", lambda: method)
+    monkeypatch.setattr("tools.analysis.preparation.prepare_ixi.sitk.ImageRegistrationMethod", lambda: method)
     result, report = register(fixed, moving, affine=False)
     assert report["initialisation"] == "header_identity"
     assert result.TransformPoint((1, 2, 3)) == (1, 2, 3)
@@ -597,8 +575,8 @@ def test_preparation_checks_all_train_laterality_and_refreshes_old_cache(tmp_pat
             sitk.Euler3DTransform(),
         )
 
-    monkeypatch.setattr("tools.analysis.prepare_ixi.prepare_arrays", fit)
-    monkeypatch.setattr("tools.analysis.prepare_ixi.preview", lambda *args: None)
+    monkeypatch.setattr("tools.analysis.preparation.prepare_ixi.prepare_arrays", fit)
+    monkeypatch.setattr("tools.analysis.preparation.prepare_ixi.preview", lambda *args: None)
     args = SimpleNamespace(
         geometry=geometry_path, limit=0, shards=1, shard=0, out=out, processed=processed, raw=raw, transforms=None
     )
@@ -666,8 +644,8 @@ def test_calibration_fits_all_orientations_before_shortlisting(tmp_path, monkeyp
         transform.SetMatrix(tuple(matrix.ravel()))
         return transform, {}
 
-    monkeypatch.setattr("tools.analysis.prepare_ixi.register", fit)
-    monkeypatch.setattr("tools.analysis.prepare_ixi.fit_affine", fit)
+    monkeypatch.setattr("tools.analysis.preparation.prepare_ixi.register", fit)
+    monkeypatch.setattr("tools.analysis.preparation.prepare_ixi.fit_affine", fit)
     args = SimpleNamespace(processed=processed, raw=raw, out=out)
     if bad_panel:
         with pytest.raises(ValueError, match="full Train correlation/laterality panel"):
@@ -717,8 +695,8 @@ def test_multistart_uses_common_mi_and_keeps_better_coarse_fit(monkeypatch):
         index = transform.GetTranslation()[0]
         return -index if index <= 24 else 100
 
-    monkeypatch.setattr("tools.analysis.prepare_ixi.register", fit)
-    monkeypatch.setattr("tools.analysis.prepare_ixi.affine_metric", score)
+    monkeypatch.setattr("tools.analysis.preparation.prepare_ixi.register", fit)
+    monkeypatch.setattr("tools.analysis.preparation.prepare_ixi.affine_metric", score)
     result, report = fit_affine(fixed, fixed)
     assert len(calls) == 25 and len(report["starts"]) == len(AFFINE_STARTS) == 24
     assert report["selected_start"] == 23 and result.GetTranslation()[0] == 24

@@ -6,9 +6,9 @@ from textwrap import dedent
 
 import pytest
 
-from tools.analysis.tests.test_lumir_runner import dispatch as dispatch
+from tools.analysis.tests.runner_fixture import dispatch as dispatch
 
-SCRIPT = Path(__file__).resolve().parents[3] / "tools/runners/train/contrasts.sh"
+SCRIPT = Path(__file__).resolve().parents[4] / "tools/runners/train/contrasts.sh"
 
 
 @pytest.fixture

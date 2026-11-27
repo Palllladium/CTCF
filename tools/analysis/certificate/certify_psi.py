@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from tools.analysis.materialize_psi import certify_stored, materialize_psi_displacement
+from tools.analysis.certificate.materialize_psi import certify_stored, materialize_psi_displacement
 from utils.cert_boundary import boundary_report, global_verdict
 from utils.field_io import load_flow_npz, save_flow_npz_atomic
 

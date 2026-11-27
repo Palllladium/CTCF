@@ -14,7 +14,7 @@ The checkpoint-compatible CTCF SpatialTransformer is a legacy exception: it uses
 shape-1 normalization. ``--source ctcf`` materializes that sampler's effective pull map before audit.
 
 Usage (validated on our own saved fields):
-  python tools/analysis/field_audit.py --flows results/infer/OASIS/ctcf/best/flows \
+  python tools/analysis/certificate/field_audit.py --flows results/infer/OASIS/ctcf/best/flows \
       --segs <OASIS_Test_dir> --source ctcf --ds OASIS --out results/audit/ctcf_oasis [--repair 1]
 """
 
@@ -31,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from experiments.core.path_profiles import get_dataset_paths
 from utils.common import pkload
 from utils.dice import OASIS_VOI_LABELS, dice_per_label

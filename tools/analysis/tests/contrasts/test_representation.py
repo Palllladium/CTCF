@@ -9,7 +9,7 @@ from torch import nn
 from experiments.core.inference_runtime import load_checkpoint_state
 from models.CTCF import model as cascade
 from models.CTCF.configs import CONFIGS
-from tools.analysis.tests.test_contrasts import TinyL2
+from tools.analysis.tests.contrasts.tiny_l2 import TinyL2
 from utils.image_representation import Mind6
 
 

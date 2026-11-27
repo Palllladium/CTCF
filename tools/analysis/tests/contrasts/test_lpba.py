@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from datasets.LPBA40 import LPBAPairDataset, read_lpba_manifest
-from tools.analysis.prepare_external import (
+from tools.analysis.preparation.prepare_external import (
     air_pull_matrix,
     balanced_pairs,
     extract_zip,

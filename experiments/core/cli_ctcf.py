@@ -144,7 +144,7 @@ def add_ctcf_loss_args(p: argparse.ArgumentParser) -> None:
         choices=["central", "digital", "trilinear"],
         default="central",
         help="Jacobian penalty: central (legacy detJ, inert on SVF fields), digital (hinge on the ten "
-        "Liu-et-al. determinants), or trilinear (hinge on the deployed grid_sample warp вЂ” the criterion "
+        "Liu-et-al. determinants), or trilinear (hinge on the deployed grid_sample warp — the criterion "
         "we certify). Default central keeps every prior run reproducible.",
     )
     group.add_argument(
