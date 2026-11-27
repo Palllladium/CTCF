@@ -149,25 +149,6 @@ def ixi_paired_loaders(args) -> tuple[DataLoader, DataLoader]:
         args.ixi_label_ids_sha256 = hashlib.sha256(Path(label_path).read_bytes()).hexdigest()
     runtime_keys = {"exp", "resume", "init_ckpt", "gpu", "paths", "quiet", "use_tb", "num_workers", "save_ckpt"}
     settings = {key: value for key, value in vars(args).items() if key not in runtime_keys}
-    # Historical IXI checkpoints include the disabled auxiliary options in their sampler hash.
-    if hasattr(args, "sim"):
-        settings = (
-            dict(
-                known_warp_every=0,
-                known_warp_target="point",
-                known_warp_gamma=0.0,
-                known_warp_seed=0,
-                known_warp_anchors=2048,
-                known_warp_stats="",
-                distill_teacher="none",
-                distill_pairs="eligible",
-                distill_beta=0.0,
-                distill_seed=0,
-                energy_table="",
-                proxy_values="",
-            )
-            | settings
-        )
     if not label_path:
         settings.pop("ixi_label_ids", None)
     if settings.get("ncc_mode") == "legacy":
