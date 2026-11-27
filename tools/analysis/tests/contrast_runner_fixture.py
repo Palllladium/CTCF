@@ -19,29 +19,24 @@ def contrast_dispatch(dispatch):
     destination.mkdir(parents=True)
     shutil.copyfile(SCRIPT, destination / SCRIPT.name)
     launcher = root / "launch.sh"
-    launcher.write_text('exec bash "$TEST_ROOT/tools/runners/train/contrasts.sh" _work unit\n', newline="\n")
-    for name in ("parent.pth", "base.pth", "b0.pth", "manifest.json", "external.json"):
+    launcher.write_text('exec bash "$TEST_ROOT/tools/runners/train/contrasts.sh" "${TEST_MODE:-_work}" unit\n', newline="\n")
+    for name in ("parent.pth", "manifest.json"):
         (root / name).write_text("{}")
-    (root / "oas").mkdir()
-    oasis = root / "datasets/splits/oasis_subject_disjoint_v2"
-    oasis.mkdir(parents=True)
-    (oasis / "pair_manifest.json").write_text("{}")
     stub = dedent("""\
         import json, os, sys, time
         from pathlib import Path
 
         args = sys.argv[1:]
         stage = args[0]
-        module = Path(__file__).stem
         def option(name, default=""):
             return args[args.index(name) + 1] if name in args else default
         out = Path(option("--out"))
         out.mkdir(parents=True, exist_ok=True)
         calls = Path(os.environ["TEST_ROOT"]) / "learning_calls"
         calls.mkdir(exist_ok=True)
-        row = dict(module=module, stage=stage, args=args, gpu=os.environ.get("CUDA_VISIBLE_DEVICES"),
-                   source=option("--source"), kind=option("--kind"), mode=option("--mode"),
-                   stride=option("--stride"), width=option("--width", "16"), out=str(out))
+        if stage == "prepare" and os.environ.get("SLOW_PREPARE"):
+            time.sleep(20)
+        row = dict(stage=stage, gpu=os.environ.get("CUDA_VISIBLE_DEVICES"))
         (calls / f"{time.monotonic_ns()}_{os.getpid()}.json").write_text(json.dumps(row))
     """)
     (root / "experiments/contrast_t2_pilot.py").write_text(stub, newline="\n")
@@ -57,23 +52,15 @@ def contrast_dispatch(dispatch):
             EXPECTED_GIT_HEAD="reviewed",
             WORKFLOW="selective_t2",
             PARENT_CHECKPOINT=(root / "parent.pth").as_posix(),
-            BASE_B1_CHECKPOINT=(root / "base.pth").as_posix(),
-            BASE_B0_CHECKPOINT=(root / "b0.pth").as_posix(),
             IXI_MANIFEST=(root / "manifest.json").as_posix(),
-            LPBA_MANIFEST=(root / "external.json").as_posix(),
-            OASIS_ALL_ROOT=(root / "oas").as_posix(),
             SOURCE_RUN="source",
-            BM_SOURCE_RUN="bm",
-            IXI_RAW_ROOT="raw",
             GPUS="2 3 4 5",
             CONTRASTS_ROOT="results/contrasts",
             MIN_FREE_GIB="0",
             PRETESTS="1",
-            PREP_THREADS="32",
             OMP_NUM_THREADS="1",
             OPENBLAS_NUM_THREADS="1",
             MKL_NUM_THREADS="1",
-            LEARNING_FAIL_PREPARE="0",
             FAIL_STAGE="",
         )
         return run(timeout=160, **(defaults | options))

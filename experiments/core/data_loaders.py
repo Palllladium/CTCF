@@ -75,10 +75,7 @@ def oasis_loaders(
         tr_files, va_files = _find_split_files(train_dir, val_dir, tag="OASIS")
 
     tfm = transforms.Compose([NumpyType((np.float32, np.int16))])
-    if getattr(args, "distill_teacher", "none") != "none":
-        tr = train_cls(tr_files, transforms=tfm, return_ids=True)
-    else:
-        tr = train_cls(tr_files, transforms=tfm)
+    tr = train_cls(tr_files, transforms=tfm)
     va = val_cls(va_files, transforms=tfm)
     return _build_loaders(
         train_ds=tr,
@@ -152,6 +149,25 @@ def ixi_paired_loaders(args) -> tuple[DataLoader, DataLoader]:
         args.ixi_label_ids_sha256 = hashlib.sha256(Path(label_path).read_bytes()).hexdigest()
     runtime_keys = {"exp", "resume", "init_ckpt", "gpu", "paths", "quiet", "use_tb", "num_workers", "save_ckpt"}
     settings = {key: value for key, value in vars(args).items() if key not in runtime_keys}
+    # Historical IXI checkpoints include the disabled auxiliary options in their sampler hash.
+    if hasattr(args, "sim"):
+        settings = (
+            dict(
+                known_warp_every=0,
+                known_warp_target="point",
+                known_warp_gamma=0.0,
+                known_warp_seed=0,
+                known_warp_anchors=2048,
+                known_warp_stats="",
+                distill_teacher="none",
+                distill_pairs="eligible",
+                distill_beta=0.0,
+                distill_seed=0,
+                energy_table="",
+                proxy_values="",
+            )
+            | settings
+        )
     if not label_path:
         settings.pop("ixi_label_ids", None)
     if settings.get("ncc_mode") == "legacy":
@@ -255,7 +271,7 @@ def loaders_baseline(args, ixi_flip_axes: tuple[int, ...] = (1, 2, 3)) -> tuple[
 def ixi_flip_axes_for(ds) -> tuple[int, ...]:
     """RandomFlip axes for [C, D, H, W] arrays.
 
-    IXI returns (0,) = channel axis (size 1) → no effective spatial flip (atlas pairs are
+    IXI returns (0,) = channel axis (size 1) РІвЂ вЂ™ no effective spatial flip (atlas pairs are
     kept in canonical orientation); other datasets flip all three spatial axes (1, 2, 3).
     """
     if str(ds).upper() == "IXI":

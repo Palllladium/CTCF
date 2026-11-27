@@ -26,8 +26,6 @@ from experiments.core.model_adapters import get_model_adapter, volume_window_siz
 from experiments.core.path_profiles import resolve_dataset_dirs
 from experiments.core.precision import configure_precision, precision_autocast
 from experiments.core.train_runtime import TrainContext, run_train
-from experiments.dispatch1.distill_teacher import DistillTeacher
-from experiments.dispatch1.known_warp import KnownWarpSource, anchor_loss, effective_points
 from utils import (
     DareDiffusion,
     RegisterModel,
@@ -148,7 +146,8 @@ class Runner:
                 self.model, args.init_ckpt, strict=True, expand_image_channels=self.model.image_channels > 1
             )
             print(f">>> Initialised weights from {args.init_ckpt}: {report}")
-        self._init_auxiliary_objectives(args, device)
+        if args.sim == "mse" and args.ncc_regions == "labels":
+            raise ValueError("--sim mse cannot be combined with --ncc_regions labels.")
 
         self.optimizer = optim.Adam(self.model.parameters(), lr=args.lr, amsgrad=True)
         self.img_size = tuple(self.model.img_size_full)
@@ -298,53 +297,6 @@ class Runner:
 
         return torch.zeros((), device=self.device, dtype=flow_xy.dtype), {}
 
-    def _init_auxiliary_objectives(self, args, device):
-        """Known-warp synthetic steps or a distillation teacher (a zero --distill_beta disables the teacher)."""
-        self._step = 0
-        self.known_warp, self.known_warp_radius, self.distill = None, 0.0, None
-        if args.known_warp_every < 0 or not math.isfinite(args.distill_beta) or args.distill_beta < 0.0:
-            raise ValueError("--known_warp_every and --distill_beta must be non-negative and finite.")
-        if args.sim == "mse" and args.ncc_regions == "labels":
-            raise ValueError("--sim mse replaces the NCC; it cannot be combined with --ncc_regions labels.")
-        teaching = args.distill_teacher != "none" and (args.aux_calibrate or args.distill_beta > 0.0)
-        if not (args.known_warp_every or teaching):
-            return
-        if args.known_warp_every and args.distill_teacher != "none":
-            raise ValueError("known-warp steps and distillation are separate objectives.")
-        if args.batch_size != 1:
-            raise ValueError("known-warp steps and distillation teachers work on single pairs: --batch_size 1.")
-        if teaching:
-            if not args.init_ckpt:
-                raise ValueError("--distill_teacher teaches with a frozen copy of the starting weights: --init_ckpt.")
-            self.distill = DistillTeacher(
-                self.model,
-                args.distill_teacher,
-                args.distill_pairs,
-                device,
-                self._train_files(),
-                table=args.energy_table,
-                proxy=args.proxy_values,
-                seed=args.distill_seed,
-            )
-            return
-        if args.w_dice > 0.0 or self.is_synth or args.anatomy_loss != "none":
-            raise ValueError("known-warp steps are label-free: no --w_dice, --ds SYNTH or --anatomy_loss.")
-        if not args.aux_calibrate and not (math.isfinite(args.known_warp_gamma) and args.known_warp_gamma > 0.0):
-            raise ValueError("--known_warp_every needs --known_warp_gamma from an --aux_calibrate run.")
-        stats = json.loads(Path(args.known_warp_stats).read_text(encoding="utf-8")) if args.known_warp_stats else None
-        if args.known_warp_target == "deadzone":
-            if not stats:
-                raise ValueError("the dead-zone target needs --known_warp_stats")
-            self.known_warp_radius = float(stats["deadzone_radius"])
-        self.known_warp = KnownWarpSource(
-            self._train_files(),
-            device,
-            seed=args.known_warp_seed,
-            anchors=args.known_warp_anchors,
-            target=args.known_warp_target,
-            stats=stats,
-        )
-
     def _train_files(self) -> list[str]:
         train_dir, _, _ = resolve_dataset_dirs(self.args)
         return sorted(glob.glob(os.path.join(train_dir, "*.pkl")))
@@ -355,16 +307,6 @@ class Runner:
     def train_step(self, batch, epoch):
         args = self.args
         self._ema_update()
-        self._step += 1
-        if self.known_warp is not None and self._step % args.known_warp_every == 0:
-            pair = self.known_warp.sample()
-            loss, logs, flow_xy, flow_yx = self._pair_loss(pair.moving, pair.fixed, None, None, epoch)
-            aux, aux_logs = self._known_warp_loss(pair, flow_xy, flow_yx)
-            weighted = args.known_warp_gamma * aux
-            total = loss + weighted
-            logs = {f"syn_{k}": v for k, v in logs.items()} | aux_logs
-            logs.update(base=float(loss.detach()), kw_weighted=float(weighted.detach()), all=float(total.detach()))
-            return total, logs
         if getattr(args, "ixi_pairs", ""):
             x, y, t2_x, t2_y = [value.to(self.device).float() for value in batch[:4]]
             xs = ys = labelled = None
@@ -373,30 +315,21 @@ class Runner:
                 labelled = batch[6].to(self.device).bool()
             elif args.w_dice > 0:
                 raise RuntimeError("Paired IXI Dice requires separate labels and pair availability")
-            loss, logs, flow_xy, flow_yx = self._pair_loss(x, y, xs, ys, epoch, t2=(t2_x, t2_y), labelled=labelled)
-            ids = None
+            loss, logs, _, _ = self._pair_loss(x, y, xs, ys, epoch, t2=(t2_x, t2_y), labelled=labelled)
         else:
-            x, y, x_seg, y_seg, ids = self._unpack(batch)
-            loss, logs, flow_xy, flow_yx = self._pair_loss(x, y, x_seg, y_seg, epoch)
-        if self.distill is not None:
-            aux, aux_logs = self._distill_loss(x, y, ids, flow_xy, flow_yx)
-            weighted = args.distill_beta * aux
-            logs["base"] = float(loss.detach())
-            loss = loss + weighted
-            logs.update(aux_logs)
-            logs.update(dist_weighted=float(weighted.detach()), all=float(loss.detach()))
+            x, y, x_seg, y_seg = self._unpack(batch)
+            loss, logs, _, _ = self._pair_loss(x, y, x_seg, y_seg, epoch)
         return loss, logs
 
     def _unpack(self, batch):
         args = self.args
-        ids = (batch[4][0], batch[5][0]) if len(batch) == 6 else None
         if self.is_synth or args.w_dice > 0.0 or args.ncc_regions == "labels":
             if len(batch) < 4:
                 raise RuntimeError("--w_dice/--ncc_regions need a dataset that provides segmentations.")
             x_seg, y_seg = batch[2].to(self.device).long(), batch[3].to(self.device).long()
         else:
             x_seg = y_seg = None
-        return batch[0].to(self.device).float(), batch[1].to(self.device).float(), x_seg, y_seg, ids
+        return batch[0].to(self.device).float(), batch[1].to(self.device).float(), x_seg, y_seg
 
     def contrast_terms(self, x, y, def_xy, def_yx, flow_xy, flow_yx, t2):
         """Separate scalar NCC terms; auxiliary T2 observations never enter the model's inputs."""
@@ -583,99 +516,12 @@ class Runner:
 
         return loss, logs, flow_xy, flow_yx
 
-    def _known_warp_loss(self, pair, flow_xy, flow_yx):
-        kind, radius = self.args.known_warp_target, self.known_warp_radius
-        with torch.autocast(device_type="cuda", enabled=False):
-            aux = 0.5 * (anchor_loss(flow_xy, pair.fm, kind, radius) + anchor_loss(flow_yx, pair.mf, kind, radius))
-        with torch.no_grad():
-            psi = effective_points(flow_xy, pair.fm.anchors)
-            logs = {
-                "kw": aux.detach().item(),
-                "kw_epe": float(torch.linalg.vector_norm(psi - pair.fm.points, dim=-1).mean()),
-                "kw_valid": pair.valid_fraction,
-            }
-            if kind == "set":
-                inf = float("inf")
-                mask = pair.fm.member_mask
-                gap = torch.linalg.vector_norm(psi[:, None] - pair.fm.members, dim=-1).masked_fill(~mask, inf)
-                still = torch.linalg.vector_norm(pair.fm.members - pair.fm.anchors[:, None].float(), dim=-1)
-                logs["kw_set_size"] = float(mask.sum(1).float().mean())
-                logs["kw_near_member"] = float((gap.min(1).values <= 0.5).float().mean())
-                logs["kw_identity_admissible"] = float(
-                    (still.masked_fill(~mask, inf).min(1).values <= 0.5).float().mean()
-                )
-        return aux, logs
-
-    def _distill_targets(self, x, y, ids):
-        if ids is None:
-            raise RuntimeError("--distill_teacher needs subject stems from the dataset")
-        moving_id, fixed_id = ids
-        return (
-            self.distill.target(x, y, moving_id, fixed_id),
-            self.distill.target(y, x, fixed_id, moving_id),
-        )
-
-    def _distill_loss(self, x, y, ids, flow_xy, flow_yx, targets=None):
-        """Bidirectional Charbonnier distance inside each fixed brain."""
-        targets = self._distill_targets(x, y, ids) if targets is None else targets
-        terms, taught = [], 0
-        for flow, fixed, target in zip((flow_xy, flow_yx), (y, x), targets, strict=True):
-            if target is None:
-                terms.append(torch.zeros((), device=self.device))
-                continue
-            taught += 1
-            with torch.autocast(device_type="cuda", enabled=False):
-                diff = flow.float() - target
-                charbonnier = torch.sqrt((diff**2).sum(1) + _CHARBONNIER_EPS**2)[0]
-                terms.append(charbonnier[fixed[0, 0] > 0].mean())
-        aux = 0.5 * (terms[0] + terms[1])
-        return aux, {"dist": aux.detach().item(), "dist_taught": taught / 2}
-
     def _amp(self):
         return precision_autocast(self.args.precision, self.device)
 
     def _random_pair(self, files, rng):
         i, j = rng.sample(range(len(files)), 2)
         return self._load_image(files[i]), self._load_image(files[j]), (Path(files[i]).stem, Path(files[j]).stem)
-
-    def _known_warp_ratios(self, epoch) -> tuple[list[float], dict]:
-        """Base over anchor-loss gradient norms w.r.t. both flows, on synthetic pairs."""
-        args, ratios = self.args, []
-        source = KnownWarpSource(
-            self._train_files(),
-            self.device,
-            seed=args.known_warp_seed + _AUX_CALIBRATION_SEED,
-            anchors=args.known_warp_anchors,
-            target=args.known_warp_target,
-            stats=self.known_warp.stats,
-        )
-        for _ in range(_AUX_CALIBRATION_PAIRS):
-            pair = source.sample()
-            with self._amp():
-                base, _, flow_xy, flow_yx = self._pair_loss(pair.moving, pair.fixed, None, None, epoch)
-                aux, _ = self._known_warp_loss(pair, flow_xy, flow_yx)
-            ratios.append(_gradient_ratio(base, aux, (flow_xy, flow_yx)))
-        return ratios, {}
-
-    def _distill_ratios(self, epoch) -> tuple[list[float], dict]:
-        """Base over distillation gradient norms w.r.t. both flows, on real pairs the teacher teaches."""
-        files, rng, ratios = self._train_files(), random.Random(_AUX_CALIBRATION_SEED), []
-        examined = taught = 0
-        while len(ratios) < _AUX_CALIBRATION_PAIRS and examined < 50 * _AUX_CALIBRATION_PAIRS:
-            x, y, ids = self._random_pair(files, rng)
-            targets = self._distill_targets(x, y, ids)
-            examined += 1
-            taught += sum(target is not None for target in targets)
-            if all(target is None for target in targets):
-                continue
-            with self._amp():
-                base, _, flow_xy, flow_yx = self._pair_loss(x, y, None, None, epoch)
-                aux, _ = self._distill_loss(x, y, ids, flow_xy, flow_yx, targets=targets)
-            ratios.append(_gradient_ratio(base, aux, (flow_xy, flow_yx)))
-        exposure = taught / (2 * examined)
-        if exposure < 0.05:
-            print(f"WARNING: the teacher teaches only {exposure:.1%} of the directions it is shown", flush=True)
-        return ratios, {"examined_pairs": examined, "taught_direction_fraction": exposure}
 
     def _mse_ratios(self) -> tuple[list[float], dict]:
         """NCC over MSE gradient norms w.r.t. the trainable parameters."""
@@ -694,17 +540,10 @@ class Runner:
     def calibrate_aux(self, out_path: str) -> dict:
         """The weight of the enabled auxiliary objective: the median ratio of base to auxiliary gradient norms at the
         starting weights, every cascade level on. Written to ``out_path``; no training follows."""
-        epoch = self.args.max_epoch  # past the cascade schedule, as with --finetune
-        if self.known_warp is not None:
-            key, (ratios, details) = "known_warp_gamma", self._known_warp_ratios(epoch)
-        elif self.distill is not None:
-            key, (ratios, details) = "distill_beta", self._distill_ratios(epoch)
-        elif self.args.sim == "mse":
-            key, (ratios, details) = "w_mse", self._mse_ratios()
-        else:
-            raise ValueError("--aux_calibrate needs --known_warp_every, --distill_teacher or --sim mse.")
-        if len(ratios) < _AUX_CALIBRATION_PAIRS:
-            raise RuntimeError(f"only {len(ratios)} calibration pairs were taught; the policy is too selective")
+        if self.args.sim != "mse":
+            raise ValueError("--aux_calibrate requires --sim mse")
+        ratios, details = self._mse_ratios()
+        key = "w_mse"
         result = {key: statistics.median(ratios), "ratios": ratios, "init_ckpt": self.args.init_ckpt, **details}
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         Path(out_path).write_text(json.dumps(result, indent=1), encoding="utf-8")
@@ -737,8 +576,6 @@ def main(args=None):
             or args.anatomy_loss != "none"
             or args.ncc_regions != "none"
             or args.sim != "ncc"
-            or args.known_warp_every
-            or args.distill_teacher != "none"
             or args.certified_steps
             or args.ema_lambda
         ):
@@ -755,8 +592,6 @@ def main(args=None):
         raise ValueError("global batch/DDP is currently supported for the LUMIR training protocol")
     if args.global_batch_size and (
         args.anatomy_loss != "none"
-        or args.known_warp_every
-        or args.distill_teacher != "none"
         or (args.ema_decay > 0 and args.ema_lambda > 0)
     ):
         raise ValueError(

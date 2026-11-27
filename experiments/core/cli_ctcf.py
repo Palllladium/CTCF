@@ -144,7 +144,7 @@ def add_ctcf_loss_args(p: argparse.ArgumentParser) -> None:
         choices=["central", "digital", "trilinear"],
         default="central",
         help="Jacobian penalty: central (legacy detJ, inert on SVF fields), digital (hinge on the ten "
-        "Liu-et-al. determinants), or trilinear (hinge on the deployed grid_sample warp — the criterion "
+        "Liu-et-al. determinants), or trilinear (hinge on the deployed grid_sample warp вЂ” the criterion "
         "we certify). Default central keeps every prior run reproducible.",
     )
     group.add_argument(
@@ -458,79 +458,17 @@ def add_ctcf_auxiliary_args(p: argparse.ArgumentParser) -> None:
         default=1.0,
         help="Weight of the MSE similarity (--sim mse).",
     )
-    group.add_argument(
-        "--known_warp_every",
-        type=int,
-        default=0,
-        help="Every k-th training step is a known-warp synthetic pair (experiments.dispatch1.known_warp); 0 disables.",
-    )
-    group.add_argument(
-        "--known_warp_target",
-        choices=["point", "set", "structure", "deadzone"],
-        default="point",
-        help="Target of the anchors: exact point, admissible set, structure-tensor weight or dead zone.",
-    )
-    group.add_argument(
-        "--known_warp_gamma",
-        type=float,
-        default=0.0,
-        help="Weight of the anchor loss (from --aux_calibrate).",
-    )
-    group.add_argument(
-        "--known_warp_seed",
-        type=int,
-        default=0,
-        help="Seed of the synthetic stream, separate from pairs.",
-    )
-    group.add_argument(
-        "--known_warp_anchors",
-        type=int,
-        default=2048,
-        help="Anchors per direction and pair.",
-    )
-    group.add_argument(
-        "--known_warp_stats",
-        default="",
-        help="Thresholds JSON from experiments.dispatch1.eval_known_warp --stats.",
-    )
-    group.add_argument(
-        "--distill_teacher",
-        choices=["none", "bridge_minimax", "bridge_proxy", "random_bridge", "direct", "recursion"],
-        default="none",
-        help="Teacher field from a frozen copy of the starting weights (experiments.dispatch1.distill_teacher).",
-    )
-    group.add_argument(
-        "--distill_pairs",
-        choices=["eligible", "all"],
-        default="eligible",
-        help="Pairs taught.",
-    )
-    group.add_argument(
-        "--distill_beta",
-        type=float,
-        default=0.0,
-        help="Weight of the distillation loss; zero disables the teacher.",
-    )
-    group.add_argument(
-        "--distill_seed",
-        type=int,
-        default=0,
-        help="Seed of the random-bridge teacher.",
-    )
-    group.add_argument(
-        "--energy_table",
-        default="",
-        help="NPZ from experiments.dispatch1.energy_table.",
-    )
-    group.add_argument(
-        "--proxy_values",
-        default="",
-        help="proxy_values.json from experiments.dispatch1.eval_bridge.",
+    # Old IXI checkpoints fingerprint the full argument namespace, including disabled pilots.
+    # Keep their inert defaults so continuing supported recipes reproduces the same digest.
+    p.set_defaults(
+        known_warp_every=0, known_warp_target="point", known_warp_gamma=0.0, known_warp_seed=0,
+        known_warp_anchors=2048, known_warp_stats="", distill_teacher="none", distill_pairs="eligible",
+        distill_beta=0.0, distill_seed=0, energy_table="", proxy_values="",
     )
     group.add_argument(
         "--aux_calibrate",
         default="",
-        help="Write the weight of the enabled auxiliary objective (gamma, beta or w_mse) to this JSON and exit.",
+        help="Write the calibrated MSE weight to this JSON and exit.",
     )
 
 

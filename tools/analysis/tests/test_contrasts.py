@@ -20,7 +20,6 @@ from experiments.core import field_scoring
 from experiments.core.data_loaders import ixi_paired_loaders
 from experiments.core.inference_metrics import metric_profile_for
 from experiments.core.inference_runtime import load_checkpoint_state
-from experiments.dispatch1.eval_consensus import bridge, certificate_modes
 from experiments.train_CTCF import Runner, parse_args
 from models.CTCF import model as cascade
 from models.CTCF.configs import CONFIGS
@@ -43,7 +42,6 @@ from tools.analysis.prepare_ixi import (
 )
 from tools.analysis.run_artifacts import sha256_file
 from utils import NCCVxm, RegisterModel
-from utils.field import _warp
 from utils.spatial import SpatialTransformer
 
 
@@ -359,34 +357,6 @@ def test_t2_resampling_uses_composed_pull_in_physical_coordinates_once(rotated):
         prepare_arrays(t1, raw1, raw2, geometry, processed_to_t1=first, t1_to_t2=second)
 
 
-def test_canonical_consensus_composes_both_legacy_legs():
-    # Affine coordinate ramps avoid the resampling blur of a generic image under two warps.
-    shape = (17, 19, 21)
-    grid = torch.stack(torch.meshgrid(*(torch.arange(n) for n in shape), indexing="ij"))[None].float()
-    first, second = torch.eye(3), torch.eye(3)
-    first[0, 1], second[1, 0] = 0.06, 0.08
-    canonical = [torch.einsum("ij,bjdhw->bidhw", matrix, grid) - grid for matrix in (first, second)]
-    scale = torch.tensor([(n - 1) / n for n in shape]).reshape(1, 3, 1, 1, 1)
-    fields = [(grid + field + 0.5) * scale - grid for field in canonical]
-    tags = {"moving": 1, "fixed": 2, "intermediate": 3}
-    legs = {(3, 2): fields[0], (1, 3): fields[1]}
-    parent = SimpleNamespace(flow=lambda moving, fixed: legs[(int(moving[0, 0, 0, 0, 0]), int(fixed[0, 0, 0, 0, 0]))])
-    from unittest.mock import patch
-
-    with patch(
-        "experiments.dispatch1.eval_consensus.image",
-        side_effect=lambda name: torch.full((1, 1, *shape), float(tags[name])),
-    ):
-        actual = bridge(parent, "moving", "fixed", "intermediate", torch.device("cpu"))
-    inside = (slice(None), slice(None), slice(4, -4), slice(4, -4), slice(4, -4))
-    expected = torch.einsum("ij,bjdhw->bidhw", second @ first, grid)
-    sequential = _warp(_warp(grid, canonical[1]), canonical[0])
-    torch.testing.assert_close((grid + actual)[inside], expected[inside], atol=1e-5, rtol=1e-5)
-    torch.testing.assert_close(_warp(grid, actual)[inside], sequential[inside], atol=1e-5, rtol=1e-5)
-    wrong = _warp(_warp(grid, canonical[0]), canonical[1])
-    assert float((sequential[inside] - wrong[inside]).abs().max()) > 0.01
-
-
 def test_saved_byte_certificate_and_raw_scores_survive_repair_failure(tmp_path, monkeypatch):
     labels = torch.ones((1, 1, 12, 13, 14), dtype=torch.long)
     flow = torch.zeros((1, 3, 12, 13, 14))
@@ -445,19 +415,7 @@ def test_train_readiness_and_evaluation_share_the_recipe(tmp_path, monkeypatch):
             evaluate(args, {"fingerprint": "fixed"})
 
 
-def test_consensus_certification_is_explicit_and_diagnostics_are_not_certified(tmp_path):
-    arms = (
-        "direct",
-        "smooth",
-        "bank0_k1",
-        "bank0_k4",
-        "bank0_k16",
-        "bank1_k1",
-        "bank1_k4",
-        "bank1_k16",
-        "dev_transductive_k16",
-    )
-    assert sum(len(certificate_modes(arm)) for arm in arms) == 5
+def test_diagnostics_are_not_certified(tmp_path):
     flow, labels = torch.zeros(1, 3, 12, 12, 12), torch.ones(1, 1, 12, 12, 12).long()
     rows, report = field_scoring.score_saved_field(
         flow, "a__b", 0, labels, labels, tmp_path / "diagnostic", certify_modes=()

@@ -1,6 +1,7 @@
 """Test whether a second training contrast resolves local T1 ambiguity on paired IXI."""
 
 import argparse
+import csv
 import json
 import math
 from pathlib import Path
@@ -11,7 +12,6 @@ import numpy as np
 import torch
 
 from datasets.IXI import IXIPairedDataset, read_ixi_manifest
-from experiments.contrast_diagnostics import read_csv
 from experiments.contrast_readout import (
     CORTEX,
     DEEP_GRAY,
@@ -154,7 +154,8 @@ def fit(args):
     ):
         raise ValueError("Initial weights differ from the matched B1 training")
     run_train(config, runner, build_loaders=ixi_paired_loaders)
-    history = read_csv(Path("logs") / args.exp / "metrics.csv")
+    with (Path("logs") / args.exp / "metrics.csv").open(encoding="utf-8", newline="") as stream:
+        history = list(csv.DictReader(stream))
     if (
         [int(row["epoch"]) for row in history] != list(range(EPOCHS))
         or any(int(row["train_iterations"]) != config.max_train_iters for row in history)

@@ -1,3 +1,5 @@
+import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -156,3 +158,31 @@ if stage == "fit" and option("--arm") == "global" and os.environ.get("FAIL_STAGE
     assert [row["stage"] for row in rows].count("diagnose") == 16
     assert {row["gpu"] for row in rows if row["stage"] == "evaluate"} == set("01234567")
     assert [row["stage"] for row in rows].count("evaluate") == 48
+
+
+@pytest.mark.skipif(os.name == "nt", reason="real Linux flock, setsid and /proc process-group ownership")
+def test_linux_launcher_lock_and_stop_own_their_process_group(contrast_dispatch):
+    root, run = contrast_dispatch
+    run_root = root / "results/contrasts/unit"
+    (run_root / "head.txt").write_text("reviewed\n")
+    try:
+        started = run(TEST_MODE="resume", SLOW_PREPARE="1")
+        assert started.returncode == 0, started.stdout + started.stderr
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if (run_root / "status.txt").exists() and "START prepare" in (run_root / "status.txt").read_text():
+                break
+            time.sleep(0.1)
+        pid = (run_root / "runner.pid").read_text()
+        assert run(TEST_MODE="resume", SLOW_PREPARE="1").returncode == 0
+        time.sleep(0.2)
+        assert (run_root / "runner.pid").read_text() == pid
+        assert run(TEST_MODE="stop").returncode == 0
+        deadline = time.monotonic() + 10
+        while (run_root / "runner.pid").exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not (run_root / "runner.pid").exists()
+        assert list((root / "results/exports").glob("*PARTIAL.zip"))
+    finally:
+        if (run_root / "runner.pid").exists():
+            run(TEST_MODE="stop")
