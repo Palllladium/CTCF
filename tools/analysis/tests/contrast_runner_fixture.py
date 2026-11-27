@@ -44,8 +44,7 @@ def contrast_dispatch(dispatch):
                    stride=option("--stride"), width=option("--width", "16"), out=str(out))
         (calls / f"{time.monotonic_ns()}_{os.getpid()}.json").write_text(json.dumps(row))
     """)
-    for name in ("contrast_factorial", "contrast_supervision"):
-        (root / f"experiments/{name}.py").write_text(stub, newline="\n")
+    (root / "experiments/contrast_t2_pilot.py").write_text(stub, newline="\n")
     if os.name == "nt":
         for name in ("flock", "ps"):
             path = root / "bin" / name
@@ -56,7 +55,7 @@ def contrast_dispatch(dispatch):
         defaults = dict(
             TEST_SCRIPT=launcher.as_posix(),
             EXPECTED_GIT_HEAD="reviewed",
-            WORKFLOW="factorial",
+            WORKFLOW="selective_t2",
             PARENT_CHECKPOINT=(root / "parent.pth").as_posix(),
             BASE_B1_CHECKPOINT=(root / "base.pth").as_posix(),
             BASE_B0_CHECKPOINT=(root / "b0.pth").as_posix(),

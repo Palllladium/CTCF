@@ -127,7 +127,7 @@ def test_premise_and_replication_gates(tmp_path):
 def test_selective_t2_dispatch_uses_two_gates_and_can_resume_on_eight_gpus(contrast_dispatch, hold):
     root, run = contrast_dispatch
     (root / "experiments/contrast_t2_pilot.py").write_text(
-        (root / "experiments/contrast_factorial.py").read_text()
+        (root / "experiments/contrast_t2_pilot.py").read_text()
         + """
 if stage == "premise":
     (out/"run_training.txt").write_text(os.environ.get("TEST_PREMISE", "yes") + "\\n")
