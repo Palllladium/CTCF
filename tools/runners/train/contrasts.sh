@@ -7,7 +7,7 @@ RUN_ID="${2:-B_$(date -u +%Y%m%dT%H%M%SZ)}"
 [[ "$RUN_ID" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid RUN_ID"; exit 1; }
 RUN="${CONTRASTS_ROOT:-results/contrasts}/$RUN_ID"
 WORKFLOW="${WORKFLOW:-$(cat "$RUN/workflow.txt" 2>/dev/null || echo selective_t2)}"
-[[ "$WORKFLOW" = selective_t2 ]] || { echo "Unknown WORKFLOW"; exit 1; }
+[[ "$WORKFLOW" = selective_t2 || "$WORKFLOW" = syn ]] || { echo "Unknown WORKFLOW"; exit 1; }
 if [ "$MODE" = stop ]; then
     [ -f "$RUN/runner.pid" ] || { echo "No matching live runner; no process was stopped."; exit 0; }
     read -r pid < "$RUN/runner.pid"
@@ -61,6 +61,7 @@ bind() {
     else echo "$digest" > "$RUN/$1.sha256"; fi
 }
 REQUIRED=(pretests prepare calibrate premise summary)
+if [[ "$WORKFLOW" = syn ]]; then REQUIRED=(pretests prepare smoke discovery_decision summary); fi
 finish() {
     local code=$? includes=() arm
     trap - EXIT INT
@@ -84,8 +85,7 @@ for gpu in "${GPU[@]}"; do
     [[ "$gpu" =~ ^[0-9]+$ ]] && [ -z "${seen[$gpu]:-}" ] || { echo "Invalid/duplicate GPU: $gpu"; exit 1; }
     seen[$gpu]=1
 done
-[ "${#GPU[@]}" -gt 0 ] && [ -f "$PARENT" ] || { echo "Missing GPU or parent checkpoint"; exit 1; }
-bind parent "$PARENT"
+if [[ "$WORKFLOW" = selective_t2 ]]; then bind parent "$PARENT"; fi
 "$PY" -c 'import shutil,sys; sys.exit(shutil.disk_usage(sys.argv[2]).free < int(sys.argv[1])*1024**3)' "${MIN_FREE_GIB:-20}" "$RUN"
 
 job() {
@@ -97,14 +97,50 @@ job() {
     if [ "$code" = 0 ]; then log "PASS $task"; else log "ERROR $task (exit $code)"; fi
     return "$code"
 }
+if [[ "$WORKFLOW" = syn ]]; then export ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS="${SYN_THREADS:-4}"; fi
 if [ "${PRETESTS:-1}" = 1 ]; then
     TESTS=(tools/analysis/tests/contrasts/test_contrast_t2_pilot.py)
+    if [[ "$WORKFLOW" = syn ]]; then TESTS=(tools/analysis/tests/contrasts/test_contrast_syn.py); fi
     job pretests "" "$PY" -m pytest -q "${TESTS[@]}" \
         tools/analysis/tests/test_run_artifacts.py::RunArtifactsTest::test_failed_run_can_be_packaged_without_site_packages
 else echo 0 > "$RUN/exit_codes/pretests.txt"; log "SKIPPED pretests: PRETESTS=0"; fi
 n=${#GPU[@]}
 [[ "$n" = 4 || "$n" = 8 ]] || { log "Selective T2 requires 4 or 8 GPUs"; exit 1; }
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
+if [[ "$WORKFLOW" = syn ]]; then
+    opts=(--out "$RUN" --manifest "$MANIFEST" --source "${SOURCE_RUN:?Set BF source directory}" --raw-root "${IXI_RAW_ROOT:-/data/mooncake/P/IXI_raw}")
+    cmd=("$PY" -m experiments.contrast_syn_pilot)
+    syn_phase() {
+        local split=$1 variant=$2 lanes=$3 slot lane pid failed=0 pids=()
+        for ((slot=0;slot<n && slot<lanes;slot++)); do
+            (
+                for ((lane=slot;lane<lanes;lane+=n)); do
+                    job "${split}_${variant}_$lane" "${GPU[$slot]}" "${cmd[@]}" evaluate "${opts[@]}" \
+                        --split "$split" --variant "$variant" --lane "$lane" --lanes "$lanes" || exit 1
+                done
+            ) & pids+=($!)
+        done
+        for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+        return "$failed"
+    }
+    job prepare "" "${cmd[@]}" prepare "${opts[@]}"
+    job smoke "${GPU[0]}" "${cmd[@]}" evaluate "${opts[@]}" --smoke
+    syn_phase discovery main 8
+    syn_phase discovery long 4
+    syn_phase discovery shift 4
+    job discovery_decision "" "${cmd[@]}" decision "${opts[@]}"
+    if [[ $(cat "$RUN/discovery.continue") = yes ]]; then
+        job synth_fit "" "${cmd[@]}" synth_fit "${opts[@]}"
+        syn_phase discovery synthetic 8
+        syn_phase selection main 8
+        syn_phase selection synthetic 8
+        job selection_decision "" "${cmd[@]}" decision "${opts[@]}" --split selection
+        if [[ $(cat "$RUN/selection.continue") = yes ]]; then syn_phase bank main 8; fi
+    fi
+    job summary "" "${cmd[@]}" summary "${opts[@]}"
+    log "FINISHED exit=0"
+    exit 0
+fi
 cmd=("$PY" -m experiments.contrast_t2_pilot)
 opts=(--out "$RUN" --manifest "$MANIFEST" --checkpoint "$PARENT" --source "${SOURCE_RUN:?Set BF source directory}")
 arms=(selective global shuffled)
