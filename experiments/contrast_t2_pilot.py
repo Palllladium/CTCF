@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time_ns
 from types import SimpleNamespace
 
 import numpy as np
@@ -30,6 +31,7 @@ from experiments.contrast_t2_signal import full_window_mask, shuffled_windows, t
 from experiments.contrasts import training_args
 from experiments.core.data_loaders import ixi_paired_loaders
 from experiments.core.distributed import restored_state_digest
+from experiments.core.train_logging import _read_metrics
 from experiments.core.field_scoring import warp_labels
 from experiments.core.precision import configure_precision
 from experiments.core.train_runtime import run_train
@@ -134,19 +136,28 @@ class SelectiveRunner(Runner):
         return tuple(0.5 * (a + b) for a, b in zip(*terms, strict=True))
 
 
-def fit(args):
-    inputs = read(args.out / "inputs.json")
-    calibration = args.out / "calibration.json"
-    config = options(args, read(calibration)["coefficients"][args.arm])
+def train_matched(args, inputs, config, runner_class, recipe_digest):
     directory = args.out / f"fits/{args.arm}_s{args.seed}"
     checkpoint = Path("results") / args.exp / "ckpt/last.pth"
     recipe = directory / "recipe.json"
-    if checkpoint.exists() and not recipe.exists():
-        raise ValueError("A checkpoint exists without its T2 pilot recipe")
-    freeze(recipe, {"arguments": json.loads(json.dumps(vars(config))), "calibration_sha256": sha256_file(calibration)})
+    journal = Path("logs") / args.exp / "metrics.csv"
+    if (checkpoint.exists() or journal.exists()) and not recipe.exists():
+        raise ValueError("Training artifacts exist without their T2 pilot recipe")
+    freeze(recipe, {"arguments": json.loads(json.dumps(vars(config))), "calibration_sha256": recipe_digest})
     if checkpoint.exists():
         config.init_ckpt, config.resume = "", str(checkpoint)
-    runner = SelectiveRunner(config, args.device)
+    elif journal.exists():
+        # The epoch journal is committed before best.pth and last.pth.
+        rows = _read_metrics(journal, args.exp, config.ds.upper())
+        if rows:
+            if len(rows) != 1 or rows[0]["epoch"] != "0":
+                raise ValueError(f"Missing last.pth for a multi-epoch training history: {journal}")
+            suffix = f"before_first_checkpoint_{time_ns()}"
+            best = checkpoint.with_name("best.pth")
+            if best.exists():
+                best.rename(best.with_name(f"best_{suffix}.pth"))
+            journal.rename(journal.with_name(f"metrics_{suffix}.csv"))
+    runner = runner_class(config, args.device)
     if (
         not config.resume
         and restored_state_digest(runner.model, runner.optimizer, args.device)["model"]
@@ -154,7 +165,7 @@ def fit(args):
     ):
         raise ValueError("Initial weights differ from the matched B1 training")
     run_train(config, runner, build_loaders=ixi_paired_loaders)
-    with (Path("logs") / args.exp / "metrics.csv").open(encoding="utf-8", newline="") as stream:
+    with journal.open(encoding="utf-8", newline="") as stream:
         history = list(csv.DictReader(stream))
     if (
         [int(row["epoch"]) for row in history] != list(range(EPOCHS))
@@ -162,6 +173,15 @@ def fit(args):
         or torch.load(checkpoint, map_location="cpu", weights_only=False)["epoch"] + 1 != EPOCHS
     ):
         raise ValueError("T2 pilot did not complete the full matched update budget")
+    return checkpoint, runner
+
+
+def fit(args):
+    inputs = read(args.out / "inputs.json")
+    calibration = args.out / "calibration.json"
+    config = options(args, read(calibration)["coefficients"][args.arm])
+    checkpoint, runner = train_matched(args, inputs, config, SelectiveRunner, sha256_file(calibration))
+    directory = args.out / f"fits/{args.arm}_s{args.seed}"
     probes = probe_pairs(args, runner)
     totals = np.sum([row["norms2"] for row in probes.values()], axis=0)
     if not np.isfinite(totals).all():

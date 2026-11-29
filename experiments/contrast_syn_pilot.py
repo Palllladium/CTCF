@@ -96,11 +96,11 @@ def prepare(args):
     freeze(args.out / "inputs.json", inputs)
 
 
-def synth_fit(args):
+def fit_predictor(args, subjects):
     rows = {r["id"]: r for r in read_ixi_manifest(args.manifest)["training"]}
     rng = np.random.default_rng(20261128)
     samples, targets = [], []
-    for subject in read(args.out / "splits.json")["synthesis_training"]:
+    for subject in subjects:
         row = rows[subject]
         t1 = pkload(row["t1"])[0].astype(np.float32)
         t2 = np.load(row["t2"])
@@ -110,6 +110,12 @@ def synth_fit(args):
         targets.append(t2.ravel()[idx])
     tree = ExtraTreesRegressor(n_estimators=24, max_depth=12, min_samples_leaf=16, random_state=2811, n_jobs=1)
     tree.fit(np.concatenate(samples), np.concatenate(targets))
+    return tree
+
+
+def synth_fit(args):
+    subjects = read(args.out / "splits.json")["synthesis_training"]
+    tree = fit_predictor(args, subjects)
     path = args.out / "synthetic.joblib"
     joblib.dump(tree, path.with_suffix(".tmp"))
     path.with_suffix(".tmp").replace(path)
@@ -119,12 +125,12 @@ def synth_fit(args):
     )
 
 
-def predict(tree, t1):
+def predict(tree, t1, support=None):
     f = features(t1)
     out = np.zeros_like(t1)
     for start in range(0, len(t1), 8):
         block = slice(start, start + 8)
-        mask = t1[block] > 0
+        mask = t1[block] > 0 if support is None else support[block]
         if mask.any():
             out[block][mask] = tree.predict(f[block][mask])
     return out
