@@ -7,7 +7,7 @@ RUN_ID="${2:-B_$(date -u +%Y%m%dT%H%M%SZ)}"
 [[ "$RUN_ID" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid RUN_ID"; exit 1; }
 RUN="${CONTRASTS_ROOT:-results/contrasts}/$RUN_ID"
 WORKFLOW="${WORKFLOW:-$(cat "$RUN/workflow.txt" 2>/dev/null || echo selective_t2)}"
-[[ "$WORKFLOW" = selective_t2 || "$WORKFLOW" = syn || "$WORKFLOW" = source_t2 ]] || { echo "Unknown WORKFLOW"; exit 1; }
+[[ "$WORKFLOW" = selective_t2 || "$WORKFLOW" = syn || "$WORKFLOW" = source_t2 || "$WORKFLOW" = morphology ]] || { echo "Unknown WORKFLOW"; exit 1; }
 if [ "$MODE" = stop ]; then
     [ -f "$RUN/runner.pid" ] || { echo "No matching live runner; no process was stopped."; exit 0; }
     read -r pid < "$RUN/runner.pid"
@@ -63,6 +63,7 @@ bind() {
 REQUIRED=(pretests prepare calibrate premise summary)
 if [[ "$WORKFLOW" = syn ]]; then REQUIRED=(pretests prepare smoke discovery_decision summary); fi
 if [[ "$WORKFLOW" = source_t2 ]]; then REQUIRED=(pretests prepare predictors manifest_ready summary); fi
+if [[ "$WORKFLOW" = morphology ]]; then REQUIRED=(pretests prepare smoke_OASIS smoke_LPBA summary); fi
 finish() {
     local code=$? includes=() arm
     trap - EXIT INT
@@ -103,12 +104,39 @@ if [ "${PRETESTS:-1}" = 1 ]; then
     TESTS=(tools/analysis/tests/contrasts/test_contrast_t2_pilot.py)
     if [[ "$WORKFLOW" = syn ]]; then TESTS=(tools/analysis/tests/contrasts/test_contrast_syn.py); fi
     if [[ "$WORKFLOW" = source_t2 ]]; then TESTS=(tools/analysis/tests/contrasts/test_contrast_t2_source.py); fi
+    if [[ "$WORKFLOW" = morphology ]]; then TESTS=(tools/analysis/tests/contrasts/test_morphology.py); fi
     job pretests "" "$PY" -m pytest -q "${TESTS[@]}" \
         tools/analysis/tests/test_run_artifacts.py::RunArtifactsTest::test_failed_run_can_be_packaged_without_site_packages
 else echo 0 > "$RUN/exit_codes/pretests.txt"; log "SKIPPED pretests: PRETESTS=0"; fi
 n=${#GPU[@]}
 [[ "$n" = 4 || "$n" = 8 ]] || { log "Selective T2 requires 4 or 8 GPUs"; exit 1; }
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
+if [[ "$WORKFLOW" = morphology ]]; then
+    cmd=("$PY" -m experiments.contrast_morphology)
+    opts=(--out "$RUN" --source "${SOURCE_RUN:-${CONTRASTS_ROOT:-results/contrasts}/BF_20261125T151419Z}"
+          --external-manifest "${LPBA_MANIFEST:-/data/mooncake/P/LPBA40_prepared/manifest.json}"
+          --oasis-root "${OASIS_ALL_ROOT:-/data/mooncake/P/OASIS_L2R_2021_task03/All}")
+    job prepare "" "${cmd[@]}" prepare "${opts[@]}"
+    for ds in OASIS LPBA; do
+        job "smoke_$ds" "${GPU[0]}" "${cmd[@]}" evaluate "${opts[@]}" --dataset "$ds" --smoke
+    done
+    pids=()
+    for ((slot=0;slot<n;slot++)); do
+        (
+            for ((i=slot;i<8;i+=n)); do
+                for ds in OASIS LPBA; do
+                    job "score_${ds}_$i" "${GPU[$slot]}" "${cmd[@]}" evaluate "${opts[@]}" --dataset "$ds" --lane "$i" || exit 1
+                done
+            done
+        ) & pids+=($!)
+    done
+    failed=0
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    [[ "$failed" = 0 ]] || exit 1
+    job summary "" "${cmd[@]}" summary "${opts[@]}"
+    log "FINISHED exit=0"
+    exit 0
+fi
 if [[ "$WORKFLOW" = source_t2 ]]; then
     root="${CONTRASTS_ROOT:-results/contrasts}"
     cmd=("$PY" -m experiments.contrast_t2_source)
