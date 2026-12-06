@@ -138,6 +138,19 @@ def measure(field, folder, seconds, case, xs, ys, profile, *, surface=True):
     )
 
 
+def smoke_has_final(arm, result, levels):
+    if "final" in result["stages"]:
+        return True
+    if (
+        arm == "b0"
+        and result["status"] == "transfer_rejected"
+        and result["native_commits"] == 0
+        and any(e["event"] == "transfer_rejected" and e["level"] == 3 for e in levels)
+    ):
+        return False
+    raise RuntimeError(f"Missing final field: {arm}, status={result['status']}")
+
+
 def evaluate(args):
     import torch
 
@@ -282,16 +295,18 @@ def evaluate(args):
                     ),
                 )
         if args.smoke:
-            if not all("final" in read(case_dir / arm / "result.json")["stages"] for arm in ("native", "b0")):
-                raise RuntimeError("Smoke did not produce both final fields")
             warp_checks = {}
             for arm in ("native", "b0"):
                 folder = case_dir / arm
+                result = read(folder / "result.json")
+                if not smoke_has_final(arm, result, read(folder / "levels.json")):
+                    warp_checks[arm] = None
+                    continue
                 labels = read(folder / "labels.json")["final"]["seg35"]["per_label"]
                 if [v["label"] for v in labels] != list(profile.labels):
                     raise ValueError("Incompatible native label set")
                 native_dice = np.mean([v["dice"] or 0.0 for v in labels])
-                exported = read(folder / "result.json")["stages"]["final"]["raw_dice"]
+                exported = result["stages"]["final"]["raw_dice"]
                 warp_checks[arm] = float(exported - native_dice)
                 if abs(warp_checks[arm]) > 0.0001:
                     raise ValueError(f"Native label pullback differs from CTCF FF ({arm}): {warp_checks[arm]}")

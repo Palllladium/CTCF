@@ -6,8 +6,17 @@ import numpy as np
 import pytest
 from scipy.ndimage import map_coordinates
 
-from experiments.contrast_seqvp import PAIRS, paired_effect, summary
+from experiments.contrast_seqvp import PAIRS, paired_effect, smoke_has_final, summary
 from experiments.seqvp_native import ctcf_flow, native_flow, to_native
+
+
+def test_smoke_accepts_only_documented_b0_transfer_rejection():
+    result = dict(stages={}, status="transfer_rejected", native_commits=0)
+    levels = [dict(level=3, event="transfer_rejected")]
+    assert not smoke_has_final("b0", result, levels)
+    for arm, events in (("native", levels), ("b0", [])):
+        with pytest.raises(RuntimeError, match="Missing final field"):
+            smoke_has_final(arm, result, events)
 
 
 @pytest.mark.parametrize("shift", [(0, 0, 0), (1, -2, 3)])
