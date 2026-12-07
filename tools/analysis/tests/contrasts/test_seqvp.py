@@ -73,3 +73,16 @@ def test_summary_reads_both_directions_of_frozen_cohort(tmp_path):
         rows = list(csv.DictReader(stream))
     assert len(rows) == 1000 and len({r["case"] for r in rows}) == 100
     assert all(r["dice"] == "" for r in rows if r["stage"] == "step2")
+
+
+def test_long_checkpoints_use_only_visible_accepted_fields():
+    from experiments.contrast_seqvp_long import checkpoints
+
+    start = dict(event="level_prepared", level=3, visible_seconds=62)
+    updates = [dict(native=True, visible_seconds=t) for t in (89, 91, 150)]
+    result = checkpoints([start], updates)
+    assert "60" not in result
+    assert result["handoff"] == (start, 0)
+    assert result["90"] == (updates[0], 1)
+    assert result["120"] == (updates[1], 2)
+    assert checkpoints([], []) == {}

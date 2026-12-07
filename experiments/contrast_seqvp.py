@@ -41,7 +41,7 @@ def prepare(args):
     freeze(args.out / "inputs.json", dict(ref, seqvp=REVISION))
 
 
-def solve(work, arm, x, y, xs, ys, base, start_cost=0.0):
+def solve(work, arm, x, y, xs, ys, base, start_cost=0.0, *, budget=90):
     started = perf_counter() - start_cost
     data = work / "inputs/pair"
     data.mkdir(parents=True)
@@ -70,7 +70,7 @@ def solve(work, arm, x, y, xs, ys, base, start_cost=0.0):
             baseline_label_metrics={},
         ),
     )
-    if arm == "b0":
+    if arm in ("b0", "rep"):
         np.save(work / "b0.npy", native_flow(base).astype("float64"))
     threads = os.environ.get("SEQVP_THREADS", "8")
     env = dict(os.environ)
@@ -82,11 +82,11 @@ def solve(work, arm, x, y, xs, ys, base, start_cost=0.0):
         "NUMEXPR_NUM_THREADS",
     ):
         env[variable] = threads
-    command = [os.environ["SEQVP_PY"], str(Path(__file__).with_name("seqvp_native.py")), str(work), arm]
+    command = [os.environ["SEQVP_PY"], str(Path(__file__).with_name("seqvp_native.py")), str(work), arm, str(budget)]
     available = None
     observed = {}
     with subprocess.Popen(command, env=env) as proc:
-        while arm != "reference" and perf_counter() - started < 30:
+        while budget == 90 and arm != "reference" and perf_counter() - started < 30:
             directory = work / "native"
             for filename in ("levels.json", "commits.json", "final_native.json"):
                 index = directory / filename

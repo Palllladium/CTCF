@@ -7,7 +7,7 @@ RUN_ID="${2:-B_$(date -u +%Y%m%dT%H%M%SZ)}"
 [[ "$RUN_ID" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid RUN_ID"; exit 1; }
 RUN="${CONTRASTS_ROOT:-results/contrasts}/$RUN_ID"
 WORKFLOW="${WORKFLOW:-$(cat "$RUN/workflow.txt" 2>/dev/null || echo selective_t2)}"
-[[ "$WORKFLOW" = selective_t2 || "$WORKFLOW" = syn || "$WORKFLOW" = source_t2 || "$WORKFLOW" = morphology || "$WORKFLOW" = seqvp ]] || { echo "Unknown WORKFLOW"; exit 1; }
+[[ "$WORKFLOW" = selective_t2 || "$WORKFLOW" = syn || "$WORKFLOW" = source_t2 || "$WORKFLOW" = morphology || "$WORKFLOW" = seqvp || "$WORKFLOW" = seqvp_long ]] || { echo "Unknown WORKFLOW"; exit 1; }
 if [ "$MODE" = stop ]; then
     [ -f "$RUN/runner.pid" ] || { echo "No matching live runner; no process was stopped."; exit 0; }
     read -r pid < "$RUN/runner.pid"
@@ -64,7 +64,7 @@ REQUIRED=(pretests prepare calibrate premise summary)
 if [[ "$WORKFLOW" = syn ]]; then REQUIRED=(pretests prepare smoke discovery_decision summary); fi
 if [[ "$WORKFLOW" = source_t2 ]]; then REQUIRED=(pretests prepare predictors manifest_ready summary); fi
 if [[ "$WORKFLOW" = morphology ]]; then REQUIRED=(pretests prepare smoke_OASIS smoke_LPBA summary); fi
-if [[ "$WORKFLOW" = seqvp ]]; then REQUIRED=(pretests prepare smoke summary); fi
+if [[ "$WORKFLOW" = seqvp || "$WORKFLOW" = seqvp_long ]]; then REQUIRED=(pretests prepare smoke summary); fi
 finish() {
     local code=$? includes=() arm
     trap - EXIT INT
@@ -106,18 +106,22 @@ if [ "${PRETESTS:-1}" = 1 ]; then
     if [[ "$WORKFLOW" = syn ]]; then TESTS=(tools/analysis/tests/contrasts/test_contrast_syn.py); fi
     if [[ "$WORKFLOW" = source_t2 ]]; then TESTS=(tools/analysis/tests/contrasts/test_contrast_t2_source.py); fi
     if [[ "$WORKFLOW" = morphology ]]; then TESTS=(tools/analysis/tests/contrasts/test_morphology.py); fi
-    if [[ "$WORKFLOW" = seqvp ]]; then TESTS=(tools/analysis/tests/contrasts/test_seqvp.py); fi
+    if [[ "$WORKFLOW" = seqvp || "$WORKFLOW" = seqvp_long ]]; then TESTS=(tools/analysis/tests/contrasts/test_seqvp.py); fi
     job pretests "" "$PY" -m pytest -q "${TESTS[@]}" \
         tools/analysis/tests/test_run_artifacts.py::RunArtifactsTest::test_failed_run_can_be_packaged_without_site_packages
 else echo 0 > "$RUN/exit_codes/pretests.txt"; log "SKIPPED pretests: PRETESTS=0"; fi
 n=${#GPU[@]}
 [[ "$n" = 4 || "$n" = 8 ]] || { log "Selective T2 requires 4 or 8 GPUs"; exit 1; }
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
-if [[ "$WORKFLOW" = seqvp ]]; then
+if [[ "$WORKFLOW" = seqvp || "$WORKFLOW" = seqvp_long ]]; then
     export SEQVP_ROOT="${SEQVP_ROOT:-/data/mooncake/P/seq_vp_3d}"
     : "${SEQVP_PY:?Set the absolute SeqVP Python path}"
     cmd=("$PY" -m experiments.contrast_seqvp)
     opts=(--out "$RUN" --source "${SOURCE_RUN:-${CONTRASTS_ROOT:-results/contrasts}/BMORPH_20261204T104856Z}")
+    if [[ "$WORKFLOW" = seqvp_long ]]; then
+        cmd=("$PY" -m experiments.contrast_seqvp_long)
+        opts=(--out "$RUN" --source "${SOURCE_RUN:-${CONTRASTS_ROOT:-results/contrasts}/BSEQ_20261206T164615Z}")
+    fi
     job prepare "" "${cmd[@]}" prepare "${opts[@]}"
     job smoke "${GPU[0]}" "${cmd[@]}" evaluate "${opts[@]}" --smoke
     pids=()
