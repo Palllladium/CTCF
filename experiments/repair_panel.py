@@ -37,7 +37,7 @@ MODELS = {
 
 
 def freeze(out, mode):
-    if mode == "panel":
+    if mode in ("panel", "official"):
         subjects = sorted(
             (IXI / "Val").glob("subject_*.pkl"),
             key=lambda p: hashlib.sha256(("elcon-v1:" + p.name).encode()).hexdigest(),
@@ -165,7 +165,17 @@ def worker(out, mode, lane):
 
 def summary(out, mode):
     summary = {}
-    for name in ["ConvexAdam"] if mode == "external" else MODELS:
+    names = ["ConvexAdam"] if mode == "external" else MODELS
+    if mode == "official":
+        from experiments.repair_official import METHODS
+
+        names = METHODS
+        records = json.loads((out / "witnesses.json").read_text())
+        summary["previous_exact_negative"] = sum(row["result"]["status"] == "negative_exact" for row in records)
+        summary["previous_hidden_exact"] = sum(
+            row["central"] == 0 and row["result"]["status"] == "negative_exact" for row in records
+        )
+    for name in names:
         results = [json.loads(p.read_text()) for p in sorted((out / name).glob("*.json"))]
         if len(results) != (19 if mode == "external" else 10):
             raise ValueError("Incomplete: " + name)
@@ -186,7 +196,18 @@ if __name__ == "__main__":
     torch.use_deterministic_algorithms(True)
     if action == "freeze":
         freeze(Path(root), stage)
+    elif stage == "transfer":
+        from experiments import repair_transfer
+
+        if action == "summary":
+            repair_transfer.summary(Path(root))
+        else:
+            repair_transfer.worker(Path(root), int(action))
     elif action == "summary":
         summary(Path(root), stage)
+    elif stage == "official":
+        from experiments import repair_official
+
+        repair_official.worker(Path(root), int(action))
     else:
         worker(Path(root), stage, int(action))

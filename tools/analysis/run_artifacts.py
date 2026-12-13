@@ -303,7 +303,7 @@ def finalize_run(args: argparse.Namespace) -> Path:
             "mode": args.mode,
             "paths_profile": args.paths_profile,
             "seed": args.seed,
-            "deterministic": True,
+            "deterministic": not getattr(args, "allow_nondeterministic", False),
             "strict_checkpoint_load": strict_checkpoint_load,
             "time_steps": args.time_steps,
         },
@@ -428,6 +428,9 @@ def build_parser() -> argparse.ArgumentParser:
     finalize.add_argument("--gpu-index", type=int, required=True)
     finalize.add_argument("--mode", required=True)
     finalize.add_argument("--paths-profile", type=int, required=True)
+    finalize.add_argument(
+        "--allow-nondeterministic", action="store_true", help="Record non-deterministic execution for mixed backends"
+    )
     finalize.add_argument("--seed", type=int, default=0)
     finalize.add_argument("--time-steps", type=int, required=True)
     finalize.add_argument("--expected-preflights", type=int, required=True)

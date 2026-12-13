@@ -48,3 +48,6 @@ models/SACB/model.py
 models/SACB/nn_util.py
 models/SACB/utils.py
 models/Im2grid/vfa_port/
+
+# External inference checkpoint payloads on the evaluation host
+/IXI_official/
