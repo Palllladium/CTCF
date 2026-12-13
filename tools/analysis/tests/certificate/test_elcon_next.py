@@ -154,7 +154,7 @@ def test_legacy_numpy_metric_and_checkpoint_identity(tmp_path, monkeypatch):
     before = torch.serialization.get_safe_globals()
     restored = official.load(name, tmp_path)
     assert torch.equal(restored.weight, model.weight)
-    assert torch.serialization.get_safe_globals() == before
+    assert set(torch.serialization.get_safe_globals()) == set(before)
     with path.open("ab") as stream:
         stream.write(b"changed")
     with pytest.raises(ValueError, match="Unexpected checkpoint"):
