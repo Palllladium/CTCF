@@ -130,7 +130,7 @@ def read_pair(case, previous):
 
 
 @torch.no_grad()
-def worker(out, lane, scaled=False):
+def worker(out, lane, scaled=False, refine=False):
     with (out / "datasets.tsv").open() as f:
         jobs = list(csv.DictReader(f, delimiter="\t"))
     index = REPLAY / "outputs.tsv"
@@ -140,7 +140,12 @@ def worker(out, lane, scaled=False):
         hashes = {r["relative_path"]: r["sha256"] for r in csv.DictReader(stream, delimiter="\t")}
     # Four reciprocal pairs selected by IDs alone, never by geometry or Dice.
     pairs = sorted({tuple(sorted(j["case"].split("__"))) for j in jobs})[:4]
-    for job in jobs[lane::8]:
+    if refine:
+        from experiments import repair_refine
+
+        jobs = repair_refine.selected(jobs)
+    lanes = int(os.environ.get("ELCON_LANES", "8")) if scaled or refine else 8
+    for job in jobs[lane::lanes]:
         case = job["case"]
         folder = out.parent / (out.name + "_fields") / case
         source = REPLAY / (case + ".json")
@@ -154,9 +159,17 @@ def worker(out, lane, scaled=False):
         if hashlib.sha256(raw.numpy().tobytes()).hexdigest() != previous["raw_array"]:
             raise ValueError(case)
         (moving, xs), (fixed, ys) = read_pair(case, previous)
-        report, accepted = (continue_transfer if scaled else transfer)(raw, moving, fixed)
-        rows = dict(case=case, official=report, source=job, previous=sha256_file(REPLAY / (case + ".json")))
+        rows = dict(case=case, source=job, previous=sha256_file(source))
         gpu = raw.cuda()
+        if refine:
+            accepted = repair_refine.restored(case, rows)
+            rows["refine"] = repair_refine.compare(
+                job, accepted, moving, fixed, gpu, xs, ys, folder, case.split("__")[0] > case.split("__")[1]
+            )
+            atomic_write_json(out / (case + ".json"), rows, allow_nan=False)
+            continue
+        report, accepted = (continue_transfer if scaled else transfer)(raw, moving, fixed)
+        rows["official"] = report
         if accepted is not None:
             folder.mkdir(parents=True, exist_ok=True)
             np.save(folder / "accepted_xyz64.npy", accepted, allow_pickle=False)

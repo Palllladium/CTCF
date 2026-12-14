@@ -161,7 +161,7 @@ def test_legacy_numpy_metric_and_checkpoint_identity(tmp_path, monkeypatch):
         official.load(name, tmp_path)
 
 
-@pytest.mark.parametrize('success', [7, 14, 21, None])
+@pytest.mark.parametrize("success", [7, 14, 21, None])
 def test_continue_transfer(monkeypatch, success):
     from experiments import repair_transfer as m
 
@@ -171,11 +171,37 @@ def test_continue_transfer(monkeypatch, success):
         assert (raw, moving, fixed) == (1, 2, 3)
         calls.append(start_scale)
         if success and start_scale == 0.9**success:
-            return dict(status='ready'), 4
-        return dict(status='rejected'), None
+            return dict(status="ready"), 4
+        return dict(status="rejected"), None
 
-    monkeypatch.setattr(m, 'transfer', fake)
+    monkeypatch.setattr(m, "transfer", fake)
     report, field = m.continue_transfer(1, 2, 3)
     assert calls == [0.9**k for k in range(7, (success or 21) + 1, 7)]
-    assert len(report['preceding_blocks']) == len(calls) - 1
+    assert len(report["preceding_blocks"]) == len(calls) - 1
     assert field == (4 if success else None)
+
+
+def test_refine_selection_and_pair_filter(tmp_path):
+    import csv
+    import json
+    import shutil
+
+    from experiments import repair_refine as r
+
+    shutil.copy("tools/analysis/manifests/repair_ixi.tsv", tmp_path / "datasets.tsv")
+    with (tmp_path / "datasets.tsv").open() as f:
+        jobs = list(csv.DictReader(f, delimiter="\t"))
+    pilot = r.selected(jobs)
+    assert len(pilot) == 8
+    for n in (1, 4, 8):
+        for group in (jobs, pilot):
+            assert sorted(j["case"] for lane in range(n) for j in group[lane::n]) == sorted(j["case"] for j in group)
+    for i, job in enumerate(pilot):
+        good = dict(
+            status="outer_max_iterations", rounded=dict(dice=0.7, proof=dict(verdict=dict(global_homeomorphism=True)))
+        )
+        local = dict(good, status="failed" if not i else "outer_max_iterations")
+        (tmp_path / (job["case"] + ".json")).write_text(json.dumps(dict(refine=dict(local=local, scaled=good))))
+    r.summarize(tmp_path)
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["common_directions"] == 7 and len(summary["paired_local_minus_scaled"]) == 3

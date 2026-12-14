@@ -196,6 +196,13 @@ if __name__ == "__main__":
     torch.use_deterministic_algorithms(True)
     if action == "freeze":
         freeze(Path(root), stage)
+    elif stage == "refine":
+        from experiments import repair_refine, repair_transfer
+
+        if action == "summary":
+            repair_refine.summarize(Path(root))
+        else:
+            repair_transfer.worker(Path(root), int(action), refine=True)
     elif stage in ("transfer", "scaled"):
         from experiments import repair_transfer
 
