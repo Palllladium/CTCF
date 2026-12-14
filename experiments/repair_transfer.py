@@ -23,7 +23,7 @@ from utils.field_io import load_flow_npz, save_flow_npz_atomic
 REPLAY = Path(os.environ.get("REPLAY", "results/ElCon_replay_20261212T180323Z_329622"))
 
 
-def transfer(raw, moving, fixed):
+def transfer(raw, moving, fixed, start_scale=1.0):
     from jd_curl.three_d.grid import make_grid_3d
     from jd_curl.three_d.multiresolution import prepare_transfer_problem
     from jd_curl.three_d.preopt import boundary_taper
@@ -37,6 +37,7 @@ def transfer(raw, moving, fixed):
     seed, _ = boundary_taper(xyz, grid, L=4)
     problem, field, report = prepare_transfer_problem(
         seed=seed,
+        start_scale=start_scale,
         grid=grid,
         fixed_image=fixed.astype(np.float64),
         moving_image=moving.astype(np.float64),
@@ -49,6 +50,17 @@ def transfer(raw, moving, fixed):
     if hashlib.sha256(field.tobytes()).hexdigest() != report["attempts"][-1]["certificate"]["state_hash"]:
         raise ValueError("Accepted field differs from SeqVP proof")
     return report, field
+
+
+def continue_transfer(raw, moving, fixed):
+    # The pinned default run rejected 0.9**k, k=0..6 for every case.
+    # Use disjoint official schedules relative to the original seed. Never select by Dice.
+    history = []
+    for k in (7, 14, 21):
+        report, field = transfer(raw, moving, fixed, start_scale=0.9**k)
+        if report["status"] != "rejected" or k == 21:
+            return dict(report, preceding_blocks=history), field
+        history.append(report)
 
 
 def native_scores(field, raw, xs, ys):
@@ -118,7 +130,7 @@ def read_pair(case, previous):
 
 
 @torch.no_grad()
-def worker(out, lane):
+def worker(out, lane, scaled=False):
     with (out / "datasets.tsv").open() as f:
         jobs = list(csv.DictReader(f, delimiter="\t"))
     index = REPLAY / "outputs.tsv"
@@ -142,7 +154,7 @@ def worker(out, lane):
         if hashlib.sha256(raw.numpy().tobytes()).hexdigest() != previous["raw_array"]:
             raise ValueError(case)
         (moving, xs), (fixed, ys) = read_pair(case, previous)
-        report, accepted = transfer(raw, moving, fixed)
+        report, accepted = (continue_transfer if scaled else transfer)(raw, moving, fixed)
         rows = dict(case=case, official=report, source=job, previous=sha256_file(REPLAY / (case + ".json")))
         gpu = raw.cuda()
         if accepted is not None:
@@ -152,18 +164,21 @@ def worker(out, lane):
             rows["native_scores"] = native_scores(accepted, gpu, xs, ys)
             field = torch.from_numpy(accepted.transpose(3, 0, 1, 2)[::-1].copy())[None].float()
             rows["rounded"] = evaluate(field, folder / "rounded.npz", gpu, xs, ys)
-        rows["cells"] = all_ambiguous(gpu, previous["probe"])
-        if tuple(sorted(case.split("__"))) in pairs:
+        if not scaled:
+            rows["cells"] = all_ambiguous(gpu, previous["probe"])
+        if not scaled and tuple(sorted(case.split("__"))) in pairs:
             rows["pilot"] = pilot(gpu, folder, xs, ys)
         atomic_write_json(out / (case + ".json"), rows, allow_nan=False)
-        print(case, report["status"], report["accepted_alpha"], rows["cells"]["eligible"], flush=True)
+        print(case, report["status"], report["accepted_alpha"], flush=True)
 
 
-def summary(out):
+def summary(out, scaled=False):
     data = [json.loads(path.read_text()) for path in out.glob("subject_*.json")]
-    cells = [c for r in data for c in r["cells"]["rows"]]
+    cells = [c for r in data if not scaled for c in r["cells"]["rows"]]
     pilots = [r["pilot"] for r in data if "pilot" in r]
-    if (len(data), len(cells), sum(c["reused"] for c in cells), len(pilots)) != (58, 5792, 1856, 8):
+    if (len(data), len(cells), sum(c["reused"] for c in cells), len(pilots)) != (
+        (58, 0, 0, 0) if scaled else (58, 5792, 1856, 8)
+    ):
         raise ValueError("Unexpected cohort")
     accepted = [r for r in data if r["official"]["status"] == "ready"]
     # Report paired differences only on reciprocal pairs with two successful common checks.
@@ -190,5 +205,8 @@ def summary(out):
             k: sum(r[k]["proof"]["verdict"]["global_homeomorphism"] for r in pilots) for k in ("depth0", "depth1")
         },
     )
+    if scaled:
+        del results["cells"], results["pilot_global"]
+        results["initial_exponent"] = 7
     atomic_write_json(out / "summary.json", results, allow_nan=False)
     print(results)

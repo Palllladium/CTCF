@@ -196,13 +196,13 @@ if __name__ == "__main__":
     torch.use_deterministic_algorithms(True)
     if action == "freeze":
         freeze(Path(root), stage)
-    elif stage == "transfer":
+    elif stage in ("transfer", "scaled"):
         from experiments import repair_transfer
 
         if action == "summary":
-            repair_transfer.summary(Path(root))
+            repair_transfer.summary(Path(root), scaled=stage == "scaled")
         else:
-            repair_transfer.worker(Path(root), int(action))
+            repair_transfer.worker(Path(root), int(action), scaled=stage == "scaled")
     elif action == "summary":
         summary(Path(root), stage)
     elif stage == "official":

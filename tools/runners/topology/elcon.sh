@@ -17,15 +17,15 @@ case "$phase" in
     code=0
     for step in official transfer; do bash "$0" "$step" || { echo "FAILED: $step"; code=1; }; done
     exit "$code" ;;
-  replay|panel|external|official|transfer) ;;
-  *) echo "Usage: bash $0 {restore ARCHIVE_DIR|replay|panel|external|all|official|transfer|next}"; exit 2 ;;
+  replay|panel|external|official|transfer|scaled) ;;
+  *) echo "Usage: bash $0 {restore ARCHIVE_DIR|replay|panel|external|all|official|transfer|scaled|next}"; exit 2 ;;
 esac
 head=$(git rev-parse HEAD)
 git diff --quiet HEAD -- || { echo 'Tracked changes in CTCF'; exit 2; }
 module=experiments.repair_panel
 expected=0; strict=--no-strict-checkpoint-load; steps=0
 extra=()
-if [[ $phase == replay || $phase == transfer ]]; then
+if [[ $phase == replay || $phase == transfer || $phase == scaled ]]; then
   if [[ $phase == replay ]]; then module=experiments.repair_replay; fi
   export PYTHONPATH="$PWD:$seq"
   [[ $(git -C "$seq" rev-parse HEAD) == ffef26513c88182caf3add70c4b5185bbc6dbb75 ]] || { echo 'Wrong SeqVP'; exit 2; }
@@ -70,15 +70,15 @@ mkdir -p results; mkdir "$out"; echo "OUT=$out HEAD=$head"
 { if [[ $phase == official ]]; then printf 'TM_ROOT=%q IXI_OFFICIAL=%q CONVEX_ROOT=%q EXTRA_PYTHONPATH=%q ' "$TM_ROOT" "$IXI_OFFICIAL" "$CONVEX_ROOT" "$EXTRA_PYTHONPATH"; fi
   printf 'PYBIN=%q IXI_ROOT=%q WEIGHTS=%q SEQVP=%q ' "$py" "$IXI_ROOT" "$WEIGHTS" "$seq"; printf 'bash %q %q\n' "$0" "$phase"; } > "$out/commands.sh"
 git status --short --untracked-files=no > "$out/git_status.txt"
-{ echo "BC_PAIRS=${BC_PAIRS:-default} OASIS_TEST=${OASIS_TEST:-default}"; if [[ $phase == replay || $phase == transfer ]]; then git -C "$seq" rev-parse HEAD; fi; if [[ $phase == official ]]; then git -C "$TM_ROOT" rev-parse HEAD; fi; nvidia-smi -L; "$py" -V; "$py" -m pip freeze; } > "$out/environment.txt"
+{ echo "BC_PAIRS=${BC_PAIRS:-default} OASIS_TEST=${OASIS_TEST:-default}"; if [[ $phase == replay || $phase == transfer || $phase == scaled ]]; then git -C "$seq" rev-parse HEAD; fi; if [[ $phase == official ]]; then git -C "$TM_ROOT" rev-parse HEAD; fi; nvidia-smi -L; "$py" -V; "$py" -m pip freeze; } > "$out/environment.txt"
 "$py" - "$phase" <<'PY'
 import sys, shutil, torch, surface_distance
 if torch.cuda.device_count()!=8:sys.exit('Need eight visible GPUs')
-if shutil.disk_usage('results').free < {'replay':6,'panel':16,'external':4,'official':16,'transfer':18}[sys.argv[1]]*1024**3:sys.exit('Insufficient disk space')
+if shutil.disk_usage('results').free < {'replay':6,'panel':16,'external':4,'official':16,'transfer':18,'scaled':18}[sys.argv[1]]*1024**3:sys.exit('Insufficient disk space')
 PY
 args=("$out")
-if [[ $phase == replay || $phase == transfer ]]; then
-  if [[ $phase == transfer ]]; then args+=(transfer); fi
+if [[ $phase == replay || $phase == transfer || $phase == scaled ]]; then
+  if [[ $phase != replay ]]; then args+=("$phase"); fi
   cp tools/analysis/manifests/repair_ixi.tsv "$out/datasets.tsv"
   "$py" - "$out" <<'PY'
 import sys,csv

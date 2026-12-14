@@ -159,3 +159,23 @@ def test_legacy_numpy_metric_and_checkpoint_identity(tmp_path, monkeypatch):
         stream.write(b"changed")
     with pytest.raises(ValueError, match="Unexpected checkpoint"):
         official.load(name, tmp_path)
+
+
+@pytest.mark.parametrize('success', [7, 14, 21, None])
+def test_continue_transfer(monkeypatch, success):
+    from experiments import repair_transfer as m
+
+    calls = []
+
+    def fake(raw, moving, fixed, start_scale):
+        assert (raw, moving, fixed) == (1, 2, 3)
+        calls.append(start_scale)
+        if success and start_scale == 0.9**success:
+            return dict(status='ready'), 4
+        return dict(status='rejected'), None
+
+    monkeypatch.setattr(m, 'transfer', fake)
+    report, field = m.continue_transfer(1, 2, 3)
+    assert calls == [0.9**k for k in range(7, (success or 21) + 1, 7)]
+    assert len(report['preceding_blocks']) == len(calls) - 1
+    assert field == (4 if success else None)
