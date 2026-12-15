@@ -8,7 +8,11 @@ piecewise-linear interpolants of the ``a_j``, an orientation-preserving homeomor
 cellwise certificate makes ``F`` a homeomorphism of the box onto ``prod_j [a_j(0), a_j(N_j - 1)]`` (Proposition
 "separable monotone boundary" of the certificate note).  A zero boundary is the special case ``q_j = 0``.
 
-Both conditions are sufficient, not necessary, and are decided exactly: separability by equality of the stored
+The optional face-normal check instead fixes only the coordinate perpendicular to each face, with strictly
+ordered opposite planes. Together with positive cell Jacobians this permits tangential sliding: homotopy to
+the increasing affine box map fixes degree off the planes, and connected finite boundary fibers are singletons.
+
+The legacy trace conditions are sufficient, not necessary, and are decided exactly: separability by equality of the stored
 binary32 values, monotonicity in rational arithmetic.  A failed condition proves no fold.  Nothing here concerns
 the floating-point arithmetic inside a grid_sample kernel.
 """
@@ -34,10 +38,32 @@ def _boundary_nodes(plane: np.ndarray, end: bool) -> np.ndarray:
     return np.concatenate((plane[0], plane[-1], plane[1:-1, 0], plane[1:-1, -1]))
 
 
-def boundary_report(flow: torch.Tensor) -> dict:
-    """Decide separability and strict monotonicity of the boundary values of one stored float32 field."""
+def boundary_report(flow: torch.Tensor, *, face_normal: bool = False) -> dict:
+    """Check a separable trace (legacy) or constant normal coordinates on each pair of ordered face planes."""
     arr = _validate_flow(flow)
     shape = arr.shape[1:]
+    if face_normal:
+        box = []
+        errors = []
+        for axis, n in enumerate(shape):
+            ends = np.moveaxis(arr[axis], axis, 0)[[0, -1]]
+            if not np.all(ends == ends[:, :1, :1]):
+                errors.append(axis)
+            a, b = [Fraction(float(t)) for t in ends[:, 0, 0]]
+            b += n - 1
+            if b <= a and axis not in errors:
+                errors.append(axis)
+            box.append([str(a), str(b)])
+        return dict(
+            check="face-normal-v1",
+            passed=not errors,
+            invalid_axes=errors,
+            status="PASSED" if not errors else "INVALID_FACE_PLANES",
+            image_box=None if errors else box,
+            shape=list(arr[None].shape),
+            dtype="float32",
+            sha256=hashlib.sha256(arr.tobytes()).hexdigest(),
+        )
     violations: list[dict[str, object]] = []
     profiles: list[list[np.float32]] = []
     for axis, size in enumerate(shape):
@@ -96,7 +122,10 @@ def global_verdict(cell: dict, boundary: dict) -> dict:
     elif cell["status"] == "INCONCLUSIVE_RESOURCE_LIMIT":
         status, reason = "INCONCLUSIVE_RESOURCE_LIMIT", "cell predicate undecided within its exact-arithmetic budget"
     elif cell["status"] == "CERTIFIED" and Fraction(cell["epsilon_fraction"]) > 0:
-        status, reason = "GLOBAL_HOMEOMORPHISM", "positive cell certificate and separable monotone boundary"
+        status = "GLOBAL_HOMEOMORPHISM"
+        reason = "positive cell certificate and " + (
+            "ordered face planes" if boundary.get("check") == "face-normal-v1" else "separable monotone boundary"
+        )
     else:
         status, reason = "NOT_ESTABLISHED", f"cell predicate {cell['status']}"
     return {
