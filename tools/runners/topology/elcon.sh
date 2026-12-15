@@ -19,17 +19,18 @@ case "$phase" in
     exit "$code" ;;
   final) phase=scaled ;;
   refine) test -f "${SCALED:?Set SCALED to the completed scaled directory}/run_manifest.json" ;;
-  replay|panel|external|official|transfer|scaled) ;;
-  *) echo "Usage: bash $0 {restore ARCHIVE_DIR|replay|panel|external|all|official|transfer|scaled|refine|final|next}"; exit 2 ;;
+  review|replay|panel|external|official|transfer|scaled) ;;
+  *) echo "Usage: bash $0 {restore ARCHIVE_DIR|review|replay|panel|external|all|official|transfer|scaled|refine|final|next}"; exit 2 ;;
 esac
 devices=0,1,2,3,4,5,6,7
-if [[ $phase == scaled || $phase == refine ]]; then devices=${GPUS:-$devices}; fi
+if [[ $phase == review || $phase == scaled || $phase == refine ]]; then devices=${GPUS:-$devices}; fi
 [[ $devices =~ ^[0-9]+(,[0-9]+){0,7}$ ]] || { echo 'GPUS: expected 1-8 comma-separated indices'; exit 2; }
 IFS=, read -ra ids <<< "$devices"
 export ELCON_LANES=${#ids[@]}
 head=$(git rev-parse HEAD)
 git diff --quiet HEAD -- || { echo 'Tracked changes in CTCF'; exit 2; }
 module=experiments.repair_panel
+if [[ $phase == review ]]; then module=experiments.repair_review; fi
 expected=0; strict=--no-strict-checkpoint-load; steps=0
 extra=()
 if [[ $phase == replay || $phase == transfer || $phase == scaled || $phase == refine ]]; then
@@ -81,7 +82,7 @@ git status --short --untracked-files=no > "$out/git_status.txt"
 CUDA_VISIBLE_DEVICES="$devices" "$py" - "$phase" "$ELCON_LANES" <<'PY'
 import sys, shutil, torch, surface_distance
 if torch.cuda.device_count()!=int(sys.argv[2]):sys.exit('Invalid or duplicate GPU indices')
-if shutil.disk_usage('results').free < {'replay':6,'panel':16,'external':4,'official':16,'transfer':18,'scaled':18,'refine':6}[sys.argv[1]]*1024**3:sys.exit('Insufficient disk space')
+if shutil.disk_usage('results').free < {'review':56,'replay':6,'panel':16,'external':4,'official':16,'transfer':18,'scaled':18,'refine':6}[sys.argv[1]]*1024**3:sys.exit('Insufficient disk space')
 PY
 args=("$out")
 if [[ $phase == replay || $phase == transfer || $phase == scaled || $phase == refine ]]; then
