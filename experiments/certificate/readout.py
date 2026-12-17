@@ -9,12 +9,12 @@ import numpy as np
 import torch
 
 from datasets.IXI import IXIPairedDataset, read_ixi_manifest
+from experiments.certificate.diagnostics import repair_one
 from experiments.core.data_loaders import oasis_subject_paths, oasis_validation_pairs
 from experiments.core.field_scoring import score_saved_field
 from experiments.core.inference_metrics import MetricProfile, metric_profile_for
 from experiments.core.inference_runtime import load_checkpoint_state
 from experiments.core.model_adapters import get_model_adapter
-from experiments.repair_diagnostics import repair_one
 from tools.analysis.run_artifacts import atomic_write_json, sha256_file
 from utils import pkload
 from utils.field import legacy_sampling_displacement

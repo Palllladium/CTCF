@@ -5,18 +5,17 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from experiments.core.field_scoring import score_saved_field
-from experiments.core.inference_metrics import metric_profile_for
-from experiments.repair_diagnostics import (
+from experiments.certificate.diagnostics import (
     cell_probe,
     certify_candidate,
-    finish,
     load_repair_result,
     normal_band,
     project,
     repair_one,
     spatial_report,
 )
+from experiments.core.field_scoring import score_saved_field
+from experiments.core.inference_metrics import metric_profile_for
 from utils.cert_boundary import boundary_report, global_verdict
 from utils.cert_exact import certify_flow_exact
 from utils.field import boundary_vertex_mask, identity_collar
@@ -155,7 +154,7 @@ def test_normal_band_can_fold_where_multiple_boundary_bands_intersect(components
 
 @pytest.mark.parametrize("diagnostic_pass", ("width4", "both640"))
 def test_representatives_do_not_change_the_endpoint_selection_rule(tmp_path, monkeypatch, diagnostic_pass):
-    from experiments import repair_diagnostics as checks
+    from experiments.certificate import diagnostics as checks
 
     monkeypatch.setattr(checks, "spatial_report", lambda *_, **__: {"failed_cells_float": 1})
     monkeypatch.setattr(checks, "project", lambda field, **_: (field, field, {}))
@@ -176,40 +175,3 @@ def test_representatives_do_not_change_the_endpoint_selection_rule(tmp_path, mon
         case = {"case_id": "a__b", "representative": representative}
         result = repair_one(field, field, case, [field[:, :1]] * 2, tmp_path / str(representative))
         assert result["selected"] == "normal16" and not result["fallback"]
-
-
-def test_finish_writes_partial_results_before_reporting_unresolved_fields(tmp_path):
-    from tools.analysis.run_artifacts import sha256_file
-
-    source, output = tmp_path / "source", tmp_path / "out"
-    output.mkdir()
-    cases = []
-    for index, directory in enumerate(("b0/pairs/a__b", "b0/pairs/b__a", "consensus/direct/pairs/c__d")):
-        path = source / directory
-        path.mkdir(parents=True)
-        (path / "REP.npz").write_bytes(b"original source bytes")
-        (path / "report.json").write_text(json.dumps({"global_REP": {"global_homeomorphism": index == 0}}))
-        (path / "metrics.json").write_text(json.dumps({"REP": {"dice_mean": 0.79}}))
-        cases.append(
-            {
-                "directory": directory,
-                "old_pass": index == 0,
-                "ff_dice": 0.8,
-                "old_rep_dice": 0.79,
-                "report_sha256": sha256_file(path / "report.json"),
-                "metrics_sha256": sha256_file(path / "metrics.json"),
-                "field_sha256": {"REP": sha256_file(path / "REP.npz")},
-            }
-        )
-    (output / "inputs.json").write_text(json.dumps({"cases": cases}))
-    failure = output / "repair/b0/b__a"
-    failure.mkdir(parents=True)
-    (failure / "error.json").write_text(json.dumps({"error": "repair failed"}))
-    with pytest.raises(RuntimeError, match=r"partial repair_summary\.json was saved"):
-        finish(SimpleNamespace(source=source, out=output))
-    result = json.loads((output / "repair_summary.json").read_text())
-    assert result["fields"] == 3 and result["resolved_fields"] == result["global_certified"] == 1
-    assert len(result["unresolved"]) == 2 and not result["complete"]
-    assert not result["functional_repair_complete_without_fallback"]
-    assert result["groups"]["b0"]["directions"] == 1 and result["groups"]["b0"]["expected_directions"] == 2
-    assert result["groups"]["consensus/direct"]["new_REP"] is None

@@ -1,26 +1,22 @@
-"""Bounded repair experiments on immutable saved canonical fields."""
+"""Bounded repair and diagnostics on immutable saved canonical fields."""
 
 from __future__ import annotations
 
-import argparse
-import hashlib
 import itertools
 import json
 import math
 import time
 from fractions import Fraction
-from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-from datasets.IXI import read_ixi_manifest
 from experiments.core.field_scoring import score
 from experiments.core.inference_metrics import metric_profile_for
 from tools.analysis.run_artifacts import atomic_write_json, sha256_file
-from utils import SegNorm, pkload, setup_device
 from utils.cert_boundary import boundary_report, global_verdict
+from utils.cert_cells import exact_det
 from utils.cert_exact import _M, _cell_corners_exact, certify_flow_exact
 from utils.field import (
     _trilinear_cell_cert_bound,
@@ -31,62 +27,6 @@ from utils.field import (
     trilinear_project,
 )
 from utils.field_io import load_flow_npz, save_flow_npz_atomic
-
-
-def inventory(source):
-    paths = []
-    for root in (
-        "parent",
-        "b0",
-        "b1",
-        "b2",
-        "consensus/direct",
-        "consensus/smooth",
-        "consensus/bank0_k16",
-        "consensus/bank1_k16",
-    ):
-        paths.extend(sorted((source / root / "pairs").glob("*/report.json")))
-    cases = []
-    for path in paths:
-        report = json.loads(path.read_text())
-        metrics = json.loads((path.parent / "metrics.json").read_text())
-        if "global_REP" not in report:
-            raise ValueError(f"Source lacks its exact REP verdict: {path}")
-        if report["certificate_REP"]["boundary_nonzero_count"] != 0:
-            raise ValueError(f"Source is not the original identity-boundary endpoint: {path}")
-        relative = path.parent.relative_to(source).as_posix()
-        cases.append(
-            {
-                "directory": relative,
-                "case_id": path.parent.name,
-                "dataset": "OASIS" if relative.startswith("consensus/") else "IXI",
-                "old_pass": report["global_REP"]["global_homeomorphism"],
-                "bound": report["certificate_REP"]["interval_lo_min"],
-                "old_tri_iters": int(report["repair"]["tri_proj_iters"]),
-                "old_digital_iters": int(report["repair"]["proj_iters"]),
-                "report_sha256": sha256_file(path),
-                "metrics_sha256": sha256_file(path.parent / "metrics.json"),
-                "field_sha256": report["field_sha256"],
-                "ff_dice": metrics["FF"]["dice_mean"],
-                "old_rep_dice": metrics["REP"]["dice_mean"],
-            }
-        )
-    if len(cases) != 632:
-        raise ValueError(f"Expected the complete 632-field certified endpoint, found {len(cases)}")
-    failed = [case for case in cases if not case["old_pass"]]
-    passed = [case for case in cases if case["old_pass"]]
-    controls = sorted(passed, key=lambda c: c["bound"])[:6]
-    controls += sorted(
-        (c for c in passed if c not in controls), key=lambda c: hashlib.sha256(c["directory"].encode()).hexdigest()
-    )[:6]
-    representatives = [min(failed, key=lambda c: c["bound"])]
-    for subset in ([c for c in failed if c["bound"] > 0], [c for c in failed if c["dataset"] == "OASIS"]):
-        if subset:
-            representatives.append(min(subset, key=lambda c: c["bound"]))
-    for case in cases:
-        case["control"] = case in controls
-        case["representative"] = case in representatives
-    return cases
 
 
 def normal_band(flow, width):
@@ -111,27 +51,6 @@ def normal_band(flow, width):
                 view[other + 2] = flow.shape[other + 2]
                 out[:, axis : axis + 1].mul_(windows[other].view(view))
     return enforce_identity_boundary(out)
-
-
-def exact_det(corners, point):
-    columns = []
-    for axis in range(3):
-        others = [i for i in range(3) if i != axis]
-        column = [Fraction(0)] * 3
-        for bits in itertools.product((0, 1), repeat=2):
-            lo = [0, 0, 0]
-            weight = Fraction(1)
-            for other, bit in zip(others, bits, strict=True):
-                lo[other] = bit
-                weight *= point[other] if bit else 1 - point[other]
-            hi = lo.copy()
-            hi[axis] = 1
-            column = [
-                value + weight * (corners[tuple(hi)][i] - corners[tuple(lo)][i]) for i, value in enumerate(column)
-            ]
-        columns.append(column)
-    a, b, c = columns
-    return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
 
 
 def cell_probe(field, cell):
@@ -239,18 +158,6 @@ def spatial_report(flow, labels=None, reference=None, band_width=16):
     cell = list(np.unravel_index(worst, tuple(bound.shape)))
     report["exact_probe"] = cell_probe(flow, [int(x) for x in cell])
     return report
-
-
-def labels_for(case, manifest, oasis, device):
-    subjects = {row["id"]: row for row in manifest["validation"]} if case["dataset"] == "IXI" else None
-    labels = []
-    for subject in case["case_id"].split("__"):
-        path = subjects[subject]["t1"] if subjects is not None else oasis / (subject + ".pkl")
-        image, seg = pkload(path)
-        if subjects is not None:
-            seg = SegNorm()([image, seg])[1]
-        labels.append(torch.as_tensor(np.ascontiguousarray(seg), device=device)[None, None])
-    return labels
 
 
 def certify_candidate(field, directory, case, labels, reference=None, *, verify=True):
@@ -446,176 +353,3 @@ def load_repair_result(directory, source_sha=None):
     if sha256_file(chosen / "REP.npz") != report["npz_sha256"] or record["global_REP"] != report["global_REP"]:
         raise ValueError(f"Selected repaired bytes or verdict changed: {directory}")
     return record
-
-
-def repair_saved(args):
-    inputs = json.loads((args.out / "inputs.json").read_text())
-    manifest = read_ixi_manifest(args.manifest, require_t2=False)
-    device = setup_device()
-    cases = [case for case in inputs["cases"] if not case["old_pass"] or case["control"]]
-    errors = []
-    for case in cases[args.shard :: args.shards]:
-        source = args.source / case["directory"]
-        destination = args.out / "repair" / case["directory"].replace("/pairs/", "/")
-        if (destination / "report.json").exists():
-            load_repair_result(destination)
-            continue
-        if sha256_file(source / "report.json") != case["report_sha256"]:
-            raise ValueError(f"Source report changed: {source}")
-        for mode in ("FF", "REP"):
-            if sha256_file(source / f"{mode}.npz") != case["field_sha256"][mode]:
-                raise ValueError(f"Source field changed: {source}/{mode}")
-        raw, old = [load_flow_npz(source / f"{mode}.npz").to(device) for mode in ("FF", "REP")]
-        try:
-            labels = labels_for(case, manifest, args.oasis_root, device)
-            record = repair_one(raw, old, case, labels, destination)
-        except (RuntimeError, ValueError, OSError, FloatingPointError) as error:
-            errors.append({"case": case["directory"], "error": repr(error)})
-            atomic_write_json(destination / "error.json", errors[-1])
-            continue
-        print(
-            f"[REPAIR CASE] {case['directory']} selected={record['selected']} fallback={record['fallback']}", flush=True
-        )
-    if errors:
-        raise RuntimeError(f"{len(errors)} saved-field repairs failed; see their error.json files")
-
-
-def repair_short(args):
-    manifest = read_ixi_manifest(args.manifest, require_t2=False)
-    device = setup_device()
-    reports = []
-    epoch = getattr(args, "epoch", 3)
-    suffix = "" if epoch == 3 else f"_epoch{epoch}"
-    for source in sorted((args.arm_dir / f"epoch{epoch}/pairs").glob("*/FF.npz")):
-        case = {"case_id": source.parent.name, "dataset": "IXI", "source_sha256": sha256_file(source)}
-        destination = args.arm_dir / f"certified{suffix}" / case["case_id"]
-        if (destination / "report.json").exists():
-            record = load_repair_result(destination, sha256_file(source))
-        else:
-            raw = load_flow_npz(source).to(device)
-            labels = labels_for(case, manifest, args.oasis_root, device)
-            repaired, _, detail = project(identity_collar(raw, 4), tri_iters=80)
-            case["old_tri_iters"], case["old_digital_iters"] = detail["tri_iters"], detail["digital_iters"]
-            candidate = certify_candidate(repaired, destination / "standard80", case, labels, raw)
-            if candidate["global_REP"]["global_homeomorphism"]:
-                record = {
-                    "case": case,
-                    "selected": "standard80",
-                    "fallback": False,
-                    "selected_metrics": candidate["metrics"],
-                    "global_REP": candidate["global_REP"],
-                    "source_sha256": case["source_sha256"],
-                }
-                atomic_write_json(destination / "report.json", record)
-            else:
-                record = repair_one(raw, repaired, case, labels, destination)
-        reports.append(record)
-    if len(reports) != 58:
-        raise ValueError("Final short-control certification requires all 58 directions")
-    atomic_write_json(
-        args.arm_dir / f"repair_summary{suffix}.json",
-        {
-            "directions": len(reports),
-            "fallbacks": sum(row["fallback"] for row in reports),
-            "identity_fallbacks": sum(row["selected"] == "fallback_0" for row in reports),
-            "functional_repair_complete_without_fallback": not any(row["fallback"] for row in reports),
-            "rows": [row["selected_metrics"] for row in reports],
-            "certified": all(row["global_REP"]["global_homeomorphism"] for row in reports),
-        },
-    )
-
-
-def finish(args):
-    inputs = json.loads((args.out / "inputs.json").read_text())
-    rows, unresolved = [], []
-    groups, expected_counts = {}, {}
-    for case in inputs["cases"]:
-        group = case["directory"].split("/pairs/")[0]
-        groups.setdefault(group, [])
-        expected_counts[group] = expected_counts.get(group, 0) + 1
-        source = args.source / case["directory"]
-        destination = args.out / "repair" / case["directory"].replace("/pairs/", "/") / "report.json"
-        try:
-            if sha256_file(source / "REP.npz") != case["field_sha256"]["REP"]:
-                raise ValueError(f"Cannot reuse changed certified bytes: {source}")
-            if sha256_file(source / "report.json") != case["report_sha256"]:
-                raise ValueError(f"Cannot reuse changed source verdict: {source}")
-            if sha256_file(source / "metrics.json") != case["metrics_sha256"]:
-                raise ValueError(f"Cannot reuse changed source metrics: {source}")
-            if case["old_pass"]:
-                report = json.loads((source / "report.json").read_text())
-                metrics = json.loads((source / "metrics.json").read_text())["REP"]
-                row = {"case": case, "reused": True, "metrics": metrics, "global_REP": report["global_REP"]}
-            else:
-                report = load_repair_result(destination.parent)
-                row = {
-                    "case": case,
-                    "reused": False,
-                    "metrics": report["selected_metrics"],
-                    "fallback": report["fallback"],
-                    "selected": report["selected"],
-                    "global_REP": report["global_REP"],
-                }
-            if not row["global_REP"]["global_homeomorphism"]:
-                raise ValueError("Endpoint lacks a global certificate")
-        except (RuntimeError, ValueError, OSError, KeyError) as error:
-            unresolved.append({"case": case["directory"], "error": repr(error)})
-            continue
-        rows.append(row)
-        groups[group].append(row)
-    group_summary = {
-        key: {
-            "directions": len(values),
-            "expected_directions": expected_counts[key],
-            "complete": len(values) == expected_counts[key],
-            "FF": float(np.mean([r["case"]["ff_dice"] for r in values])) if values else None,
-            "old_REP": float(np.mean([r["case"]["old_rep_dice"] for r in values])) if values else None,
-            "new_REP": float(np.mean([r["metrics"]["dice_mean"] for r in values])) if values else None,
-            "worst_dice_change": min(
-                (r["metrics"]["dice_mean"] - r["case"]["old_rep_dice"] for r in values), default=None
-            ),
-            "fallbacks": sum(r.get("fallback", False) for r in values),
-        }
-        for key, values in groups.items()
-    }
-    atomic_write_json(
-        args.out / "repair_summary.json",
-        {
-            "fields": len(inputs["cases"]),
-            "resolved_fields": len(rows),
-            "complete": not unresolved,
-            "unresolved": unresolved,
-            "metrics_scope": "Resolved fields only; expected and resolved counts must agree for a complete endpoint",
-            "reused": sum(r["reused"] for r in rows),
-            "fallbacks": sum(r.get("fallback", False) for r in rows),
-            "identity_fallbacks": sum(r.get("selected") == "fallback_0" for r in rows),
-            "functional_repair_complete_without_fallback": not unresolved
-            and not any(r.get("fallback", False) for r in rows),
-            "groups": group_summary,
-            "global_certified": sum(r["global_REP"]["global_homeomorphism"] for r in rows),
-            "rows": rows,
-        },
-    )
-    if unresolved:
-        raise RuntimeError(f"{len(unresolved)} endpoint fields unresolved; partial repair_summary.json was saved")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("saved", "short", "finish"))
-    parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--oasis-root", type=Path, default=Path("/data/mooncake/P/OASIS_L2R_2021_task03/All"))
-    parser.add_argument("--arm-dir", type=Path)
-    parser.add_argument("--epoch", type=int, choices=(3, 10), default=3)
-    parser.add_argument("--shards", type=int, default=1)
-    parser.add_argument("--shard", type=int, default=0)
-    args = parser.parse_args()
-    if not 0 <= args.shard < args.shards:
-        parser.error("Invalid shard")
-    {"saved": repair_saved, "short": repair_short, "finish": finish}[args.stage](args)
-
-
-if __name__ == "__main__":
-    main()

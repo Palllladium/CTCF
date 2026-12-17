@@ -7,14 +7,31 @@ from itertools import product
 import numpy as np
 import torch
 
-from experiments.repair_diagnostics import exact_det
 from utils.cert_exact import _cell_corners_exact
 from utils.field import (
-    _trilinear_cell_cert_bound,
     _trilinear_cell_min_det,
-    _trilinear_corner_targets,
-    _trilinear_det_at,
 )
+
+
+def exact_det(corners, point):
+    columns = []
+    for axis in range(3):
+        others = [i for i in range(3) if i != axis]
+        column = [Q(0)] * 3
+        for bits in product((0, 1), repeat=2):
+            lo = [0, 0, 0]
+            weight = Q(1)
+            for other, bit in zip(others, bits, strict=True):
+                lo[other] = bit
+                weight *= point[other] if bit else 1 - point[other]
+            hi = lo.copy()
+            hi[axis] = 1
+            column = [
+                value + weight * (corners[tuple(hi)][i] - corners[tuple(lo)][i]) for i, value in enumerate(column)
+            ]
+        columns.append(column)
+    a, b, c = columns
+    return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
 
 
 def cell_coeffs_exact(corners):
@@ -75,50 +92,6 @@ def adaptive(coeff, eps=Q(1, 1024), max_depth=48, budget=255):
             return "undecided", boxes, deepest
         stack.extend((part, depth + 1) for part in split(box, 2 - depth % 3))
     return ("undecided" if stack else "certified"), boxes, deepest
-
-
-def all_ambiguous(flow, previous):
-    from jd_curl.three_d.feasibility import AdaptiveCertificateConfig, certify_cell
-
-    eps = Q(1, 1024)
-    f = flow.double()
-    bounds = _trilinear_cell_cert_bound(f)
-    vertices = _trilinear_corner_targets(f)
-    sampled = torch.full_like(bounds, float("inf"))
-    for index in np.ndindex(3, 3, 3):
-        sampled = torch.minimum(sampled, _trilinear_det_at(vertices, *(v / 2 for v in index)))
-    indices = torch.nonzero((bounds < float(eps)) & (sampled > float(eps))).cpu().tolist()
-    cache = {tuple(row["zyx"]): row for row in previous["sample"]}
-    if len(indices) != previous["eligible"] or not set(cache).issubset(map(tuple, indices)):
-        raise ValueError("Eligibility changed from replay")
-    array = flow[0].cpu().numpy()
-    rows = []
-    for z, y, x in indices:
-        patch = array[:, z : z + 2, y : y + 2, x : x + 2].copy()
-        coeff = cell_coeffs_exact(_cell_corners_exact(patch, (0, 0, 0)))
-        verdict, boxes, depth = adaptive(coeff, eps)
-        old = cache.get((z, y, x))
-        if old is not None:
-            seq = old["seq"]["status"]
-        else:
-            pts = patch[::-1].reshape(3, 8).T.astype("float64")
-            seq = certify_cell(pts, (1.0, 1.0, 1.0), config=AdaptiveCertificateConfig(delta=float(eps))).status
-        if (verdict == "below_margin" and seq == "certified_feasible") or (
-            verdict == "certified" and seq == "infeasible" and min(coeff.flat) > eps
-        ):
-            raise ValueError(f"Contradictory cell verdicts: {(z, y, x)}")
-        rows.append(
-            dict(
-                zyx=[z, y, x],
-                depth0=min(coeff.flat) >= eps,
-                adaptive=verdict,
-                boxes=boxes,
-                depth=depth,
-                seq=seq,
-                reused=old is not None,
-            )
-        )
-    return dict(eligible=len(indices), screen_bad=int((bounds < float(eps)).sum()), rows=rows)
 
 
 def hybrid_proof(stored, eps=Q(1, 1000)):
