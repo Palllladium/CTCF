@@ -286,8 +286,7 @@ The CLI accepts all CTCF presets and explicit `fp16`, `bf16`, `fp32`, `tf32` pol
 native CUDA/DDP compatibility of every backbone; the selected full model must pass the node profile. DDP wraps the entire
 bidirectional objective, so its two model forwards share one reducer. Dynamic cascade stages use
 `find_unused_parameters=True`; enabled activation checkpointing uses the non-reentrant implementation.
-There is no separate distributed trainer. The global-batch path currently covers the core LUMIR recipe;
-historical auxiliary pilot objectives with extra training state are rejected before training.
+There is no separate distributed trainer. Global-batch training is supported for LUMIR only.
 
 Use the official [LUMIR 2024](https://github.com/JHU-MedImage-Reg/LUMIR_L2R) training data and
 [LUMIR 2025](https://github.com/JHU-MedImage-Reg/LUMIR25_L2R25) public validation data/coarse labels.
@@ -426,10 +425,18 @@ from IXI voxel-grid transfer.
 | --- | --- |
 | `v1.0` | Original paper and R1–R6 ablations |
 | `stage5-final` | Stage 5, search history verifier, legacy phase and P18 runners |
+| `rounds-final` | Early tissue, feature and clipped-crop training pilots (P1–P3) |
+| `cst-final` | CST training and evaluation |
 | `matching-rank1-final` | Matching and rank-one pilots |
 | `factorial-boundary-final` | Factorial and boundary studies; complete legacy `archive/` |
 | `contrast-pilots-final` | Paired IXI, SyN, morphology and SeqVP pilots |
 | `elcon-pre-review` | Frozen field replay, panel, transfer, refinement and review |
+
+For the pre-cleanup trainer use commit `0e57d7b` (tissue, latent and frozen-feature
+objectives, label-region NCC, crop Dice from identity, EMA and MSE calibration).
+Retired switches are not accepted by the current CLI. Disabled defaults remain
+in the argument namespace for paired IXI resume compatibility. New runs omit the
+unused `anat` and `cert` zero meters. Do not resume a retired objective as a base run.
 
 Use a separate checkout rather than copying old scripts into the current tree:
 
