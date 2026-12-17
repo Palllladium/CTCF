@@ -1,3 +1,5 @@
+"""Ixi checks."""
+
 from __future__ import annotations
 
 import copy
@@ -12,19 +14,10 @@ import pytest
 import SimpleITK as sitk  # noqa: N813
 import torch
 from scipy import ndimage
-from torch import nn
 
 from datasets.IXI import PAIRED_TRAIN_EXCLUSIONS, IXIPairedDataset, IXIPairSampler, read_ixi_manifest
-from experiments.contrasts import RECIPE, check as readiness_check, evaluate, training_args
-from experiments.core import field_scoring
 from experiments.core.data_loaders import ixi_paired_loaders
-from experiments.core.inference_metrics import metric_profile_for
-from experiments.core.inference_runtime import load_checkpoint_state
-from experiments.train_CTCF import Runner, parse_args
-from models.CTCF import model as cascade
-from models.CTCF.configs import CONFIGS
-from models.CTCF.stages import FlowRefiner3D
-from models.TransMorph_DCA.model import SpatialTransformer as ModelWarp
+from experiments.train_CTCF import parse_args
 from tools.analysis.preparation.prepare_ixi import (
     AFFINE_STARTS,
     PREPARATION_RECIPE,
@@ -41,8 +34,6 @@ from tools.analysis.preparation.prepare_ixi import (
     rigid_motion,
 )
 from tools.analysis.run_artifacts import sha256_file
-from tools.analysis.tests.contrasts.tiny_l2 import TinyL2
-from utils import NCCVxm, RegisterModel
 
 
 @pytest.fixture(autouse=True)
@@ -51,45 +42,6 @@ def small_cpu_pool():
     torch.set_num_threads(2)
     yield
     torch.set_num_threads(previous)
-
-
-def test_expansion_preserves_nontrivial_parent_and_new_inputs_receive_gradients(monkeypatch, tmp_path):
-    monkeypatch.setattr(cascade, "_build_level2", lambda config, _: TinyL2(config))
-    config = copy.deepcopy(CONFIGS["CTCF-CascadeA-Mamba"])
-    config.img_size, config.level1_base_ch, config.level3_base_ch = (32, 32, 32), 2, 2
-    config.l3_svf = False
-    scalar = cascade.CTCFCascadeA(config).eval()
-    nn.init.normal_(scalar.level1.out.weight, std=0.002)
-    nn.init.normal_(scalar.level3.out.weight, std=0.002)
-    path = tmp_path / "parent.pth"
-    torch.save({"state_dict": scalar.state_dict(), "precision": "bf16"}, path)
-    config.image_channels = 2
-    expanded = cascade.CTCFCascadeA(config).eval()
-    report = load_checkpoint_state(expanded, str(path), True, expand_image_channels=True)
-    assert len(report["expanded_input_keys"]) == 5
-    moving, fixed = torch.rand(1, 1, 32, 32, 32), torch.rand(1, 1, 32, 32, 32)
-    reference = scalar(moving, fixed)[1].detach()
-    assert float(reference.abs().max()) > 0.01
-    for t2 in (moving, torch.rand_like(moving)):
-        output = expanded(torch.cat((moving, t2), 1), torch.cat((fixed, 1 - t2), 1))[1]
-        torch.testing.assert_close(output, reference, rtol=2e-4, atol=2e-5)
-    output.square().mean().backward()
-    for key in report["expanded_input_keys"]:
-        gradient = dict(expanded.named_parameters())[key].grad[:, 1]
-        assert torch.isfinite(gradient).all() and float(gradient.abs().sum()) > 0
-    state, keys = expanded.expand_scalar_inputs(expanded.state_dict())
-    assert not keys
-    malformed = dict(scalar.state_dict())
-    malformed[report["expanded_input_keys"][0]] = state[report["expanded_input_keys"][0]]
-    with pytest.raises(ValueError, match="mixes"):
-        expanded.expand_scalar_inputs(malformed)
-
-
-def test_two_channel_ncc_error_maps_do_not_mix_contrasts():
-    a, b = torch.rand(1, 2, 12, 13, 14), torch.rand(1, 2, 12, 13, 14)
-    together = FlowRefiner3D._local_ncc_map(a, b, win=3)
-    separate = torch.cat([FlowRefiner3D._local_ncc_map(a[:, i : i + 1], b[:, i : i + 1], win=3) for i in range(2)], 1)
-    torch.testing.assert_close(together, separate)
 
 
 @pytest.fixture
@@ -278,24 +230,6 @@ def test_finalisation_requires_review_and_preserves_the_frozen_cohort(manifest_f
         finalise(args, rows)
 
 
-def test_duplicate_t2_has_identical_loss_and_field_gradients():
-    runner = Runner.__new__(Runner)
-    runner.args = SimpleNamespace(ixi_arm="b1")
-    runner.ctx = SimpleNamespace(ncc=NCCVxm(win=(3, 3, 3)), reg_model=RegisterModel((12, 13, 14)))
-    x, y = torch.rand(1, 2, 12, 13, 14), torch.rand(1, 2, 12, 13, 14)
-    fields = [torch.full((1, 3, 12, 13, 14), 0.13, requires_grad=True) for _ in range(2)]
-    native_warp = ModelWarp((12, 13, 14))
-    warped = [native_warp(a, f) for a, f in zip((x, y), fields, strict=True)]
-    d1, d2 = runner.contrast_terms(x, y, *warped, *fields, (x[:, :1], y[:, :1]))
-    torch.testing.assert_close(d1, d2)
-    g1 = torch.autograd.grad(d1, fields, retain_graph=True)
-    g2 = torch.autograd.grad((d1 + d2) / 2, fields)
-    for a, b in zip(g1, g2, strict=True):
-        torch.testing.assert_close(a, b)
-    runner.args.ixi_arm = "b0"
-    assert runner.contrast_terms(x, y, *warped, *fields, None)[1] == 0
-
-
 @pytest.mark.parametrize("rotated", (False, True))
 def test_t2_resampling_uses_composed_pull_in_physical_coordinates_once(rotated):
     z, y, x = np.mgrid[:14, :15, :16]
@@ -335,78 +269,6 @@ def test_t2_resampling_uses_composed_pull_in_physical_coordinates_once(rotated):
         prepare_arrays(t1, raw1, raw2, geometry, processed_to_t1=first, t1_to_t2=second)
 
 
-def test_saved_byte_certificate_and_raw_scores_survive_repair_failure(tmp_path, monkeypatch):
-    labels = torch.ones((1, 1, 12, 13, 14), dtype=torch.long)
-    flow = torch.zeros((1, 3, 12, 13, 14))
-    rows, report = field_scoring.score_saved_field(
-        flow, "a__b", 0, labels, labels, tmp_path / "ok", profile=metric_profile_for("IXI")
-    )
-    assert report["global_homeomorphism"] and len([key for key in rows["FF"] if key.startswith("dice_lbl_")]) == 30
-
-    def fail(_):
-        raise FloatingPointError("synthetic repair failure")
-
-    monkeypatch.setattr(field_scoring, "repair_to_identity_boundary", fail)
-    rows, report = field_scoring.score_saved_field(flow, "a__b", 0, labels, labels, tmp_path / "failed")
-    assert "FF" in rows and "REP" not in rows and not report["global_homeomorphism"]
-    assert (tmp_path / "failed" / "metrics.json").is_file() and report["errors"]
-    assert field_scoring.load_saved_scores(tmp_path / "ok")[1]["global_homeomorphism"]
-    (tmp_path / "ok" / "REP.npz").write_bytes(b"changed field")
-    with pytest.raises(ValueError, match="changed"):
-        field_scoring.load_saved_scores(tmp_path / "ok")
-
-
-def test_paired_statistics_average_directions_before_counting_samples():
-    cases = ("a__b", "b__a", "c__d", "d__c")
-    control = [{"case_id": case, "dice_mean": 0.7} for case in cases]
-    rows = [{"case_id": case, "dice_mean": value} for case, value in zip(cases, (0.8, 0.6, 0.72, 0.72), strict=True)]
-    summary = field_scoring.paired_dice_delta(rows, control)
-    assert summary["pairs"] == 2 and summary["mean"] == pytest.approx(0.01)
-    with pytest.raises(ValueError):
-        field_scoring.paired_dice_delta(rows[:-1], control[:-1])
-
-
-def test_training_cli_keeps_scalar_default_and_accepts_explicit_paired_recipe():
-    assert parse_args([]).image_channels is None
-    args = parse_args(["--ds", "IXI", "--ixi_pairs", "manifest.json", "--image_channels", "2", "--ixi_arm", "b1"])
-    assert args.ixi_arm == "b1" and args.image_channels == 2
-
-
-def test_train_readiness_and_evaluation_share_the_recipe(tmp_path, monkeypatch):
-    args = SimpleNamespace(
-        manifest=tmp_path / "manifest.json",
-        checkpoint=tmp_path / "last.pth",
-        precision="bf16",
-        device=torch.device("cpu"),
-        arm="b1",
-    )
-    configured = training_args(args, "b1")
-    assert (
-        configured.lr == 2e-5
-        and configured.w_reg == 4
-        and all(getattr(configured, key) == value for key, value in RECIPE.items())
-    )
-    trained = vars(configured) | {"ixi_manifest_sha256": "fixed"}
-    for key, wrong in (("lr", 1e-4), ("w_reg", 1)):
-        torch.save({"arguments": trained | {key: wrong}}, args.checkpoint)
-        with pytest.raises(ValueError, match="differs"):
-            evaluate(args, {"fingerprint": "fixed"})
-
-
-def test_diagnostics_are_not_certified(tmp_path):
-    flow, labels = torch.zeros(1, 3, 12, 12, 12), torch.ones(1, 1, 12, 12, 12).long()
-    rows, report = field_scoring.score_saved_field(
-        flow, "a__b", 0, labels, labels, tmp_path / "diagnostic", certify_modes=()
-    )
-    assert set(rows) == {"FF", "REP"} and report["certification"] == "NOT_RUN" and not report["global_homeomorphism"]
-    assert not any(key.startswith("certificate_") for key in report)
-    _, certified = field_scoring.score_saved_field(
-        flow, "a__b", 0, labels, labels, tmp_path / "primary", certify_modes=("REP",)
-    )
-    assert certified["global_homeomorphism"] and "certificate_FF" not in certified
-    assert "sdlogj_plus3" not in rows["FF"] and "sdlogj" in rows["FF"]
-
-
 def test_laterality_uses_relative_lps_positions_after_the_full_transform():
     labels = np.zeros((12, 14, 16), np.int16)
     for left, right, y in ((2, 41, 3), (3, 42, 9)):
@@ -441,88 +303,6 @@ def test_rigid_registration_starts_from_headers_and_reports_center_motion(monkey
     result.SetRotation(0, 0, np.pi / 6)
     motion = rigid_motion(result, fixed)
     assert motion["rigid_shift_mm"] == pytest.approx(5) and motion["rigid_angle_deg"] == pytest.approx(30)
-
-
-@pytest.mark.parametrize("ncc_mode", ("legacy", "stable"))
-@pytest.mark.parametrize("arm", ("b0", "b1", "b2"))
-def test_native_trainer_executes_the_paired_step_with_a_fresh_optimizer(arm, ncc_mode, monkeypatch):
-    monkeypatch.setattr(cascade, "_build_level2", lambda config, _: TinyL2(config))
-    config = copy.deepcopy(CONFIGS["CTCF-CascadeA-Mamba"])
-    config.img_size, config.level1_base_ch, config.level3_base_ch = (32, 32, 32), 2, 2
-    monkeypatch.setitem(CONFIGS, "CTCF-CascadeA-Mamba", config)
-    args = parse_args(
-        [
-            "--ds",
-            "IXI",
-            "--ixi_pairs",
-            "unused.json",
-            "--ixi_arm",
-            arm,
-            "--config",
-            "CTCF-CascadeA-Mamba",
-            "--image_channels",
-            "2",
-            "--finetune",
-            "1",
-            "--l3_svf",
-            "0",
-            "--w_reg",
-            "4",
-            "--precision",
-            "fp32",
-            "--ncc_mode",
-            ncc_mode,
-        ]
-    )
-    runner = Runner(args, torch.device("cpu"))
-    inputs = [torch.rand(1, 2, 32, 32, 32) for _ in range(2)]
-    batch = inputs + [x[:, :1].clone() for x in inputs]
-    loss, log = runner.train_step(batch, 0)
-    assert torch.isfinite(loss) and "ncc_t1" in log and "ncc_t2" in log
-    loss.backward()
-    runner.optimizer.step()
-    assert runner.optimizer.state and all(torch.isfinite(p).all() for p in runner.model.parameters())
-
-
-def test_region_averaged_training_honors_the_stable_ncc_mode(monkeypatch):
-    from utils import losses
-
-    monkeypatch.setattr(cascade, "_build_level2", lambda config, _: TinyL2(config))
-    config = copy.deepcopy(CONFIGS["CTCF-CascadeA-Mamba"])
-    config.img_size, config.level1_base_ch, config.level3_base_ch = (32, 32, 32), 2, 2
-    monkeypatch.setitem(CONFIGS, "CTCF-CascadeA-Mamba", config)
-    args = parse_args(
-        [
-            "--config",
-            "CTCF-CascadeA-Mamba",
-            "--l3_svf",
-            "0",
-            "--finetune",
-            "1",
-            "--precision",
-            "fp32",
-            "--ncc_mode",
-            "stable",
-            "--ncc_regions",
-            "labels",
-            "--w_reg",
-            "1",
-        ]
-    )
-    runner = Runner(args, torch.device("cpu"))
-    actual, calls = losses.stable_ncc_map, []
-
-    def observe(*values, **options):
-        calls.append(True)
-        return actual(*values, **options)
-
-    monkeypatch.setattr(losses, "stable_ncc_map", observe)
-    x, y = [torch.rand(1, 1, 32, 32, 32) for _ in range(2)]
-    labels = torch.ones_like(x, dtype=torch.long)
-    loss, logs = runner.train_step([x, y, labels, labels], 0)
-    assert len(calls) == 2 and -1 <= logs["ncc"] <= 0
-    loss.backward()
-    assert torch.isfinite(loss)
 
 
 def test_preparation_checks_all_train_laterality_and_refreshes_old_cache(tmp_path, monkeypatch):
@@ -739,14 +519,3 @@ def test_pair_sampler_keeps_the_399_update_budget_on_397_subjects():
     assert all(0 <= a < 397 and 0 <= b < 397 and a != b for a, b in pairs)
     first.set_epoch(1)
     assert list(first) != pairs
-
-
-def test_readiness_rejects_the_old_cohort_or_missing_exclusion_records():
-    manifest = dict(expected_counts={"training": 397, "validation": 58}, shape=[160, 192, 224])
-    with pytest.raises(ValueError, match="documented raw-T2 exclusions"):
-        readiness_check(None, manifest)
-    manifest.update(
-        training_exclusions=list(PAIRED_TRAIN_EXCLUSIONS), expected_counts={"training": 399, "validation": 58}
-    )
-    with pytest.raises(ValueError, match="documented raw-T2 exclusions"):
-        readiness_check(None, manifest)

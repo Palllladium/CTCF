@@ -44,7 +44,7 @@ def test_subject_manifest_filters_both_training_sides_and_dev_pairs(tmp_path):
 
 
 def test_real_dev_pairs_match_frozen_manifest_including_direction():
-    root = Path(__file__).resolve().parents[3] / "datasets/splits/oasis_subject_disjoint_v2"
+    root = Path(__file__).resolve().parents[4] / "datasets/splits/oasis_subject_disjoint_v2"
     split = json.loads((root / "split_manifest.json").read_text())
     paths = [f"All/p_{row['subject_id'].rsplit('_P', 1)[1]}.pkl" for row in split["development"]]
     records = json.loads((root / "pair_manifest.json").read_text())["cases"]

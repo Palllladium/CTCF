@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch import nn
 
-from experiments import contrast_readout as evaluation
+from experiments.certificate import readout as evaluation
 from experiments.core.field_scoring import load_saved_scores
 from experiments.core.inference_metrics import MetricProfile, metric_profile_for
 from utils.field_io import save_flow_npz_atomic
