@@ -212,15 +212,15 @@ def check_manifest(results: Results) -> None:
 
 
 def check_public_hygiene(results: Results) -> None:
-    proc = _run(["git", "ls-files", "tools/archive"])
+    proc = _run(["git", "ls-files", "archive", "tools/archive"])
     if proc is None:
-        results.add("skip", "tracked tools/archive", "git not found")
+        results.add("skip", "tracked legacy archive", "git not found")
         return
     tracked = proc.stdout.strip()
     if tracked:
-        results.add("warn", "tracked tools/archive", tracked)
+        results.add("fail", "tracked legacy archive", tracked)
     else:
-        results.add("ok", "no tracked tools/archive files")
+        results.add("ok", "no tracked legacy archive files")
 
 
 def smoke_vxm(results: Results) -> None:

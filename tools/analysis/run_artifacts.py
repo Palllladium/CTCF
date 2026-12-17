@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import tempfile
+import zipfile
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -68,9 +69,9 @@ def atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
-def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def atomic_write_json(path: Path, payload: dict[str, Any], *, allow_nan: bool = True) -> None:
     buffer = io.StringIO()
-    json.dump(payload, buffer, ensure_ascii=False, indent=2, sort_keys=True)
+    json.dump(payload, buffer, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=allow_nan)
     buffer.write("\n")
     atomic_write_text(path, buffer.getvalue())
 
@@ -302,7 +303,7 @@ def finalize_run(args: argparse.Namespace) -> Path:
             "mode": args.mode,
             "paths_profile": args.paths_profile,
             "seed": args.seed,
-            "deterministic": True,
+            "deterministic": not getattr(args, "allow_nondeterministic", False),
             "strict_checkpoint_load": strict_checkpoint_load,
             "time_steps": args.time_steps,
         },
@@ -324,9 +325,79 @@ def finalize_run(args: argparse.Namespace) -> Path:
     return manifest_path
 
 
+def package_run(
+    run_root: Path,
+    prefix: Path,
+    exit_code: int,
+    required_steps: list[str],
+    git_head: str,
+    label: str,
+    include_roots: list[Path] | None = None,
+) -> str:
+    """Package compact diagnostics, including failed/interrupted runs, without weights or field payloads."""
+    codes = {path.stem: int(path.read_text().strip()) for path in (run_root / "exit_codes").glob("*.txt")}
+    complete = exit_code == 0 and all(codes.get(step) == 0 for step in required_steps)
+    status = "COMPLETE" if complete else "PARTIAL" if exit_code in (130, 143) else "FAILED"
+    archive = Path(f"{prefix}__{status}.zip")
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "status": status,
+        "label": label,
+        "required_steps": required_steps,
+        "head": git_head,
+        "exit_codes": codes,
+        "runner_exit_code": exit_code,
+        "payload": "arrays, displacements and checkpoints retained on the server",
+        "included_compact_roots": [str(p) for p in include_roots or []],
+    }
+    atomic_write_json(run_root / "package_manifest.json", manifest)
+    temporary = archive.with_suffix(".zip.tmp")
+    try:
+        with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as handle:
+            # Packages of one run may overlap in time: each carries its own manifest, not the latest file on disk.
+            text = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+            handle.writestr(f"{archive.stem}/package_manifest.json", text)
+            sums = [f"{hashlib.sha256(text.encode()).hexdigest()}  package_manifest.json"]
+            roots = [(run_root, ""), *[(p, f"external/{i}_{p.name}/") for i, p in enumerate(include_roots or [])]]
+            for root, folder in roots:
+                for path in sorted(root.rglob("*")):
+                    if not path.is_file() or path.suffix not in (".json", ".csv", ".txt", ".log", ".py", ".md", ".png"):
+                        continue
+                    if path == run_root / "package_manifest.json":
+                        continue
+                    name = folder + path.relative_to(root).as_posix()
+                    digest = hashlib.sha256()
+                    with path.open("rb") as source, handle.open(f"{archive.stem}/{name}", "w") as target:
+                        while chunk := source.read(8 * 1024 * 1024):
+                            target.write(chunk)
+                            digest.update(chunk)
+                    sums.append(f"{digest.hexdigest()}  {name}")
+            handle.writestr(f"{archive.stem}/SHA256SUMS", "\n".join(sums) + "\n")
+        temporary.replace(archive)
+    finally:
+        temporary.unlink(missing_ok=True)
+    digest = sha256_file(archive)
+    sidecar = Path(str(archive) + ".sha256")
+    atomic_write_text(sidecar, f"{digest}  {archive.name}\n")
+    print(f"[{label} PACKAGE] {archive.resolve()}")
+    print(f"[{label} SIDECAR] {sidecar.resolve()}")
+    print(f"{digest}  {archive.name}")
+    print(f"[{label} HEAVY RETAINED] {run_root}")
+    return status
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Reusable manifests and validation for CTCF runs.")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    package = subparsers.add_parser("package")
+    package.add_argument("--run-root", type=Path, required=True)
+    package.add_argument("--prefix", type=Path, required=True)
+    package.add_argument("--exit-code", type=int, required=True)
+    package.add_argument("--required-steps", nargs="+", required=True)
+    package.add_argument("--git-head", required=True)
+    package.add_argument("--label", default="RUN")
+    package.add_argument("--include-root", type=Path, action="append", default=[])
 
     dataset = subparsers.add_parser("dataset-manifest")
     dataset.add_argument("--paths-profile", type=int, required=True)
@@ -357,6 +428,9 @@ def build_parser() -> argparse.ArgumentParser:
     finalize.add_argument("--gpu-index", type=int, required=True)
     finalize.add_argument("--mode", required=True)
     finalize.add_argument("--paths-profile", type=int, required=True)
+    finalize.add_argument(
+        "--allow-nondeterministic", action="store_true", help="Record non-deterministic execution for mixed backends"
+    )
     finalize.add_argument("--seed", type=int, default=0)
     finalize.add_argument("--time-steps", type=int, required=True)
     finalize.add_argument("--expected-preflights", type=int, required=True)
@@ -372,6 +446,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.command == "package":
+        status = package_run(
+            args.run_root,
+            args.prefix,
+            args.exit_code,
+            args.required_steps,
+            args.git_head,
+            args.label,
+            args.include_root,
+        )
+        return 0 if status == "COMPLETE" else 1
     if args.command == "dataset-manifest":
         count = write_dataset_manifest(args.paths_profile, args.dataset_split, args.output)
         print(f"[DATASET MANIFEST] {args.output} ({count} rows)")

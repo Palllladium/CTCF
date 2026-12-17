@@ -255,7 +255,7 @@ if [[ "$MODE" == "all" || "$MODE" == "p18" ]]; then
   run_logged "p18_eval" env \
     GPU="$GPU" PROFILE="--${PATHS_PROFILE}" PYBIN="$PYBIN" \
     OUT_ROOT="$RUN_ROOT/p18" FORCE=1 EPS=0.001 \
-    bash tools/runners/train/loss_ablation_eval.sh
+    bash tools/runners/eval/p18_checkpoints.sh
   for exp in "${P18_EXPS[@]}"; do
     validate_result_dir "$RUN_ROOT/p18/${exp}__FF" OASIS val
     validate_result_dir "$RUN_ROOT/p18/${exp}__REP" OASIS val

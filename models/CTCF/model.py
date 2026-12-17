@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from copy import deepcopy
+
 import torch
 import torch.nn as nn
 
@@ -7,6 +9,7 @@ from models.CTCF.blocks import resize_3d, upsample_flow
 from models.CTCF.stages import CoarseFlowNetQuarter, CTCFDCACoreHalf, FlowRefiner3D
 from models.TransMorph_DCA.model import SpatialTransformer
 from utils.field import certified_max_step, compose_flows, integrate_svf
+from utils.image_representation import Mind6
 
 
 def _build_level2(config, backbone: str) -> nn.Module:
@@ -57,6 +60,9 @@ class CTCFCascadeA(nn.Module):
         self.use_level2 = config.use_level2
         self.use_level3 = config.use_level3
         self.backbone = config.backbone
+        self.image_channels = getattr(config, "image_channels", 1)
+        self.input_representation = getattr(config, "input_representation", "raw")
+        self.feature_channels = 6 if self.input_representation == "mind6" else self.image_channels
 
         self.l3_iters = config.l3_iters
         self.l3_svf = config.l3_svf
@@ -69,21 +75,25 @@ class CTCFCascadeA(nn.Module):
         self.l3_unshared = config.l3_unshared and self.l3_iters > 1
 
         self._validate_flags()
+        self.input_transform = Mind6() if self.input_representation == "mind6" else nn.Identity()
 
         l3_kwargs = {
             "base_ch": config.level3_base_ch,
             "error_mode": config.level3_error_mode,
             "num_heads": config.level3_num_heads,
             "corr_mode": config.level3_corr_mode,
+            "image_channels": self.feature_channels,
         }
 
         self.level1 = None
         if self.use_level1:
-            self.level1 = CoarseFlowNetQuarter(base_ch=config.level1_base_ch)
+            self.level1 = CoarseFlowNetQuarter(base_ch=config.level1_base_ch, image_channels=self.feature_channels)
 
         self.level2 = None
         if self.use_level2:
-            self.level2 = _build_level2(config, self.backbone)
+            feature_config = deepcopy(config)
+            feature_config.image_channels = self.feature_channels
+            self.level2 = _build_level2(feature_config, self.backbone)
 
         self.level3 = None
         if self.use_level3:
@@ -100,6 +110,12 @@ class CTCFCascadeA(nn.Module):
 
     def _validate_flags(self) -> None:
         """Reject configuration combinations the cascade cannot honour."""
+        if self.input_representation not in ("raw", "mind6"):
+            raise ValueError("Unknown input representation")
+        if self.input_representation == "mind6" and (self.backbone != "mamba" or self.image_channels != 1):
+            raise ValueError("MIND input currently requires the scalar-image Mamba cascade")
+        if self.image_channels < 1 or (self.image_channels != 1 and self.backbone != "mamba"):
+            raise ValueError("Multiple image channels are currently implemented for the Mamba cascade only")
         if self.backbone == "swin-dca" and self.l2_full_res:
             raise ValueError(
                 "Swin-DCA L2 (CTCFDCACoreHalf) operates on a half-resolution grid by construction; "
@@ -109,6 +125,47 @@ class CTCFCascadeA(nn.Module):
             raise ValueError(f"l3_iters must be >= 1, got {self.l3_iters}.")
         if not self.use_level2:
             raise ValueError("CTCFCascadeA requires use_level2=True; L1/L3 alone are not enough.")
+
+    def expand_scalar_inputs(self, state: dict) -> tuple[dict, list[str]]:
+        """Copy scalar-image kernels into the T1 slots; initialise the added contrast slots to zero."""
+        if self.image_channels == 1:
+            return state, []
+        channels = self.image_channels
+        image_slots = (0, channels)
+        slots = {
+            "level1.enc1.net.0.weight": image_slots,
+            "level2.model.transformer.patch_embed.proj.weight": image_slots,
+            "level2.model.c1.0.weight": image_slots,
+            "level2.model.c2.0.weight": image_slots,
+        }
+        target = self.state_dict()
+        flow_slots = (*image_slots, 2 * channels, 3 * channels, 3 * channels + 1, 3 * channels + 2)
+        slots.update(
+            {
+                key: flow_slots
+                for key in target
+                if (key.startswith("level3.") or key.startswith("level3_extra.")) and key.endswith("enc1.net.0.weight")
+            }
+        )
+        expanded, changed, already = dict(state), [], []
+        for key, indices in slots.items():
+            if key not in target:
+                continue
+            if key not in state:
+                raise ValueError(f"Scalar checkpoint is missing input kernel {key}")
+            value = state[key]
+            if value.shape == target[key].shape:
+                already.append(key)
+                continue
+            shape = (target[key].shape[0], len(indices), *target[key].shape[2:])
+            if tuple(value.shape) != shape:
+                raise ValueError(f"Cannot expand {key}: expected scalar shape {shape}, got {tuple(value.shape)}")
+            expanded[key] = value.new_zeros(target[key].shape)
+            expanded[key][:, list(indices)] = value
+            changed.append(key)
+        if changed and already:
+            raise ValueError("Checkpoint mixes scalar and expanded input kernels")
+        return expanded, changed
 
     def _get_l3(self, it: int) -> FlowRefiner3D:
         """Return the L3 module to use at iteration `it`."""
@@ -145,10 +202,12 @@ class CTCFCascadeA(nn.Module):
         flow_cur: torch.Tensor,
         st: SpatialTransformer,
     ) -> torch.Tensor:
-        """Certified line-search (inference-only): clip the L3 update to the largest trilinear-
-        diffeomorphic fraction of itself. 'vel' re-integrates t*delta per probe (each candidate a proper
-        SVF map); 'disp' integrates once and scales the increment (cheaper, cruder). Both are enforced
-        feasible by tri_cert_bound, so every iterate stays diffeomorphic on the deployed warp."""
+        """Screen an L3 update using the floating-point trilinear Bernstein bound (inference only).
+
+        'vel' re-integrates t*delta per probe; 'disp' integrates once and scales the increment.
+        The search assumes a feasible start and a feasible prefix of steps. It is not an exact
+        output certificate, a global injectivity proof, or a verification of the deployment sampler.
+        """
         if self.l3_svf and self.l3_ls_space == "vel":
 
             def candidate(t: float) -> torch.Tensor:
@@ -314,7 +373,11 @@ class CTCFCascadeA(nn.Module):
         return_breakdown: bool = False,
     ):
         """Run the cascade. Returns `(def_full, flow_full)`, or `(..., breakdown)` when requested."""
+        if mov_full.shape != fix_full.shape or mov_full.shape[1] != self.image_channels:
+            raise ValueError(f"Expected matching moving/fixed tensors with {self.image_channels} image channels")
         breakdown: dict[str, torch.Tensor | None] | None = {} if return_breakdown else None
+        moving_raw = mov_full
+        mov_full, fix_full = self.input_transform(mov_full), self.input_transform(fix_full)
 
         mov_half = resize_3d(mov_full, scale_factor=0.5)
         fix_half = resize_3d(fix_full, scale_factor=0.5)
@@ -367,7 +430,7 @@ class CTCFCascadeA(nn.Module):
         else:
             flow_full = self._to_full_flow(flow_l2, already_full_res=self.l2_full_res)
 
-        def_full = self.st_full(mov_full, flow_full)
+        def_full = self.st_full(moving_raw, flow_full)
 
         return self._finalize(
             def_full=def_full,

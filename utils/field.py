@@ -4,7 +4,7 @@ Every field in this module is a Phi displacement in **voxel units**, channel-fir
 ``(B, 3, D, H, W)``, on a unit-spaced grid, with channel ``c`` paired to spatial axis ``c``.
 That is the CTCF convention; it is not the Psi source-index displacement the deployment warp
 samples, and it is not a normalized-grid flow. Converting Phi to Psi is
-``tools.analysis.materialize_psi.materialize_psi_displacement``.
+``tools.analysis.certificate.materialize_psi.materialize_psi_displacement``.
 
 Fold and determinant results here come from several *different* schemes that do not agree:
 the central-difference ``jacobian_det``, the digital corner/star determinants, and the
@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 import torch.nn.functional as F
+import torch.utils.checkpoint
 from torch.utils.checkpoint import checkpoint
 
 
@@ -55,6 +56,22 @@ def _warp(tensor: torch.Tensor, flow: torch.Tensor, mode: str = "bilinear") -> t
 def compose_flows(flow_ab: torch.Tensor, flow_bc: torch.Tensor, mode: str = "bilinear") -> torch.Tensor:
     """Compose flows A->B and B->C into A->C in voxel units."""
     return flow_ab + _warp(flow_bc, flow_ab, mode=mode)
+
+
+def legacy_sampling_displacement(flow: torch.Tensor) -> torch.Tensor:
+    """Displacement of the map the checkpoint-compatible SpatialTransformer samples for a stored flow.
+
+    That sampler normalizes by N-1 and calls grid_sample with align_corners=False, so a stored flow u is read at
+    index (x + u) * N / (N - 1) - 1/2 along each axis. Returns that index minus x, on the device of ``flow``;
+    ``_warp`` and ``compose_flows`` with the result reproduce the legacy sampler.
+    """
+    per_axis = []
+    for axis, n in enumerate(flow.shape[2:]):
+        view = [1, 1, 1]
+        view[axis] = n
+        coord = torch.arange(n, device=flow.device, dtype=flow.dtype).view(view)
+        per_axis.append((coord + flow[:, axis]) * (n / (n - 1)) - 0.5 - coord)
+    return torch.stack(per_axis, dim=1)
 
 
 def integrate_svf(vel: torch.Tensor, st, steps: int = 7) -> torch.Tensor:
@@ -735,31 +752,63 @@ def certified_local_clip(
     if flow_current.shape != flow_proposal.shape:
         raise ValueError("current and proposal must share shape [1,3,D,H,W]")
     with torch.no_grad():
-        cur = flow_current.detach().double()
-        prop = flow_proposal.detach().double()
-        _, _, d, h, w = cur.shape
-        zz, yy, xx = torch.meshgrid(
-            torch.arange(d, device=cur.device),
-            torch.arange(h, device=cur.device),
-            torch.arange(w, device=cur.device),
-            indexing="ij",
-        )
-        for _ in range(max(1, sweeps)):
-            for color in range(8):
-                ci, cj, ck = (color >> 2) & 1, (color >> 1) & 1, color & 1
-                cmask = (zz % 2 == ci) & (yy % 2 == cj) & (xx % 2 == ck)  # this color's vertices [D,H,W]
-                field1 = torch.where(cmask[None, None], prop, cur)  # this color's vertices fully at proposal
-                b0 = _trilinear_bernstein_coeffs(cur)  # [3,3,3,D-1,H-1,W-1], all >= eps (cur is certified)
-                s = _trilinear_bernstein_coeffs(field1) - b0  # per-cell affine slope of each coeff in alpha
-                ratio = torch.where(s < 0, (b0 - eps) / (-s).clamp_min(1e-30), torch.full_like(s, float("inf")))
-                alpha_cell = ratio.amin(dim=(0, 1, 2)).clamp(0.0, 1.0)  # max safe alpha per cell [D-1,H-1,W-1]
-                # each color vertex is the color-c corner of its <=8 incident cells; alpha_v = min over them
-                # (min-pool = -maxpool(-x); pad missing boundary cells with +inf so they never constrain)
-                padded = F.pad(alpha_cell[None, None], (1, 1, 1, 1, 1, 1), value=float("inf"))
-                alpha_v = (-F.max_pool3d(-padded, kernel_size=2, stride=1))[0, 0]  # [D,H,W]
-                alpha_v = torch.where(cmask, alpha_v.clamp(0.0, 1.0), torch.zeros_like(alpha_v))
-                cur = cur + alpha_v[None, None] * (prop - cur)
-        return cur.float()
+        return _local_clip_sweeps(flow_current.detach().double(), flow_proposal.detach().double(), eps, sweeps).float()
+
+
+def differentiable_local_clip(
+    flow_proposal: torch.Tensor,
+    eps: float,
+    sweeps: int,
+    flow_current: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """``certified_local_clip(flow_current, flow_proposal)`` at the proposal's dtype, with its exact piecewise
+    derivative: autograd runs through the per-vertex fractions alpha, so a proposal pushed past what the
+    constraints admit gains nothing (unlike a detached alpha, which would reward inflating it). The current
+    field defaults to the identity; whatever is passed must already be certified.
+
+    The clip is local: one color moves a vertex using only its incident cells, so after ``sweeps`` passes a
+    vertex depends on input within ``8 * sweeps`` voxels. On a crop that starts at even indices (so parities
+    match) the output agrees with the full-volume clip everywhere at least that far from the crop border."""
+    current = torch.zeros_like(flow_proposal) if flow_current is None else flow_current
+    return _local_clip_sweeps(current, flow_proposal, eps, sweeps)
+
+
+def _local_clip_sweeps(cur: torch.Tensor, prop: torch.Tensor, eps: float, sweeps: int) -> torch.Tensor:
+    """The 8-parity-color clip loop of ``certified_local_clip``; grad-transparent, at the inputs' dtype.
+    With autograd on, each color is checkpointed: backward recomputes it instead of holding the 27-coefficient
+    graphs of all colors at once (gigabytes even for a 64^3 crop)."""
+    _, _, d, h, w = cur.shape
+    zz, yy, xx = torch.meshgrid(
+        torch.arange(d, device=cur.device),
+        torch.arange(h, device=cur.device),
+        torch.arange(w, device=cur.device),
+        indexing="ij",
+    )
+    tracked = torch.is_grad_enabled() and (cur.requires_grad or prop.requires_grad)
+    for _ in range(max(1, sweeps)):
+        for color in range(8):
+            ci, cj, ck = (color >> 2) & 1, (color >> 1) & 1, color & 1
+            cmask = (zz % 2 == ci) & (yy % 2 == cj) & (xx % 2 == ck)  # this color's vertices [D,H,W]
+            if tracked:
+                cur = torch.utils.checkpoint.checkpoint(_clip_color, cur, prop, cmask, eps, use_reentrant=False)
+            else:
+                cur = _clip_color(cur, prop, cmask, eps)
+    return cur
+
+
+def _clip_color(cur: torch.Tensor, prop: torch.Tensor, cmask: torch.Tensor, eps: float) -> torch.Tensor:
+    """Move one parity color of vertices toward the proposal by its largest certified fraction."""
+    field1 = torch.where(cmask[None, None], prop, cur)  # this color's vertices fully at proposal
+    b0 = _trilinear_bernstein_coeffs(cur)  # [3,3,3,D-1,H-1,W-1], all >= eps (cur is certified)
+    s = _trilinear_bernstein_coeffs(field1) - b0  # per-cell affine slope of each coeff in alpha
+    ratio = torch.where(s < 0, (b0 - eps) / (-s).clamp_min(1e-30), torch.full_like(s, float("inf")))
+    alpha_cell = ratio.amin(dim=(0, 1, 2)).clamp(0.0, 1.0)  # max safe alpha per cell [D-1,H-1,W-1]
+    # each color vertex is the color-c corner of its <=8 incident cells; alpha_v = min over them
+    # (min-pool = -maxpool(-x); pad missing boundary cells with +inf so they never constrain)
+    padded = F.pad(alpha_cell[None, None], (1, 1, 1, 1, 1, 1), value=float("inf"))
+    alpha_v = (-F.max_pool3d(-padded, kernel_size=2, stride=1))[0, 0]  # [D,H,W]
+    alpha_v = torch.where(cmask, alpha_v.clamp(0.0, 1.0), torch.zeros_like(alpha_v))
+    return cur + alpha_v[None, None] * (prop - cur)
 
 
 def _tri_pen_map(flow: torch.Tensor, mode: str, eps: float) -> torch.Tensor:
@@ -938,13 +987,13 @@ def perturb_flow(flow: torch.Tensor, mode: str = "none", scale: float = 0.02) ->
 
 
 def certified_max_step(candidate_fn, eps: float = 0.0, max_bisect: int = 12) -> tuple[float, torch.Tensor]:
-    """Largest step t in [0,1] whose candidate field is trilinear-certified (tri_cert_bound >= eps), by
-    bisection. ``candidate_fn(t)`` builds the field for step t, and ``candidate_fn(0)`` must be feasible
-    (the pre-step flow). Returns (t, certified_flow). This is the heart of certified iterative refinement:
-    an L3 (or TTO) update d is clipped to the largest topologically-safe fraction of itself, so every
-    iterate stays fold-free (orientation-preserving) on the DEPLOYED warp — no post-hoc repair, no folds introduced. The
-    caller chooses the space by how it builds candidate_fn (velocity: integrate t*d then compose;
-    displacement: t*d added / t*integrated-d composed)."""
+    """Bisect for a step passing the floating-point trilinear Bernstein screen.
+
+    ``candidate_fn(0)`` must already be feasible; this is assumed, not checked. A largest feasible
+    step is approximated only when feasible steps form a prefix of [0,1]. The returned field is not
+    exact-certified, and this screen alone does not establish global injectivity or CUDA sampler
+    behaviour. Callers choose velocity or displacement space through ``candidate_fn``.
+    """
     with torch.no_grad():
         full = candidate_fn(1.0)
         if trilinear_cert_bound(full) >= eps:

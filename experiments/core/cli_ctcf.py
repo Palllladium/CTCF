@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import math
 
 from experiments.core.cli_common import optional_bool
+from experiments.core.precision import add_precision_arg
 from models.CTCF.configs import CONFIGS
 
-_INT_OVERRIDES = ("l1_base_ch", "l3_base_ch", "l3_iters", "l3_num_heads")
+_INT_OVERRIDES = ("l1_base_ch", "l3_base_ch", "l3_iters", "l3_num_heads", "image_channels")
 _BOOL_OVERRIDES = ("l3_unshared", "l1_half_res", "l2_full_res", "l3_full_res", "l3_svf")
 _ERROR_MODE_CHOICES = ("absdiff", "gradmag", "ncc")
 _CORR_MODE_CHOICES = ("none", "hadamard", "corr", "corr_feat")
 
 _OVERRIDE_HELP = {
+    "input_representation": "Network input: raw intensities or Gaussian MIND-6; losses use the original images.",
+    "image_channels": "Image channels per subject (default: 1; paired-contrast Mamba: 2).",
     "l1_base_ch": "L1 coarse-net base channels (default: config value).",
     "l3_base_ch": "L3 refiner base channels (default: config value).",
     "l3_iters": "Number of L3 refinement iterations (default: config value, typically 1).",
@@ -30,6 +34,7 @@ _OVERRIDE_HELP = {
 
 CTCF_OVERRIDE_KEYS = (
     *_INT_OVERRIDES,
+    "input_representation",
     "l3_error_mode",
     "l3_corr_mode",
     "l3_ls_space",
@@ -39,6 +44,34 @@ CTCF_OVERRIDE_KEYS = (
 
 
 def add_ctcf_train_args(p: argparse.ArgumentParser) -> None:
+    add_precision_arg(p)
+    p.add_argument(
+        "--ncc_mode",
+        choices=("legacy", "stable"),
+        default="legacy",
+        help="Legacy FP32 NCC or stable binary64 local moments.",
+    )
+    p.add_argument(
+        "--oasis_split", default="", help="Train/Dev manifest; validation uses the adjacent pair_manifest.json"
+    )
+    p.add_argument("--ixi_pairs", default="", help="Prepared, reviewed IXI T1/T2 subject-pair manifest.")
+    p.add_argument("--ixi_arm", choices=("b0", "b1", "b2"), default="b0", help="Paired IXI input/loss contrast arm.")
+    p.add_argument("--ixi_label_ids", default="", help="Train IDs allowed in the optional paired IXI Dice loss.")
+    p.add_argument("--ixi_t1_weight", type=float, default=None, help="Override the paired IXI T1 NCC coefficient.")
+    p.add_argument("--ixi_t2_weight", type=float, default=None, help="Override the paired IXI T2 NCC coefficient.")
+    p.add_argument(
+        "--global_batch_size",
+        type=int,
+        default=0,
+        help="LUMIR global pairs per optimizer update, including accumulation; required with torchrun. "
+        "Positive values make max_train_iters the update budget per epoch (0: one padded full pass).",
+    )
+    p.add_argument(
+        "--perf_warmup_updates",
+        type=int,
+        default=0,
+        help="Exclude this many initial updates per epoch from synchronized throughput timing.",
+    )
     add_ctcf_model_args(p)
     add_ctcf_loss_args(p)
     add_ctcf_schedule_args(p)
@@ -46,6 +79,7 @@ def add_ctcf_train_args(p: argparse.ArgumentParser) -> None:
     add_ctcf_mechanism_args(p)
     add_ctcf_reg_mode_args(p)
     add_ctcf_synth_args(p)
+    add_ctcf_auxiliary_args(p)
 
 
 def add_ctcf_model_args(p: argparse.ArgumentParser) -> None:
@@ -147,6 +181,78 @@ def add_ctcf_loss_args(p: argparse.ArgumentParser) -> None:
         "the default for every prior run); ~1.0 is the standard weakly-supervised setting.",
     )
     group.add_argument(
+        "--anatomy_loss",
+        type=str,
+        choices=["none", "gmm", "latent", "foundation", "learned"],
+        default="none",
+        help="Label-free anatomical target. gmm (P1): soft-Dice between warped and fixed soft tissue classes "
+        "of a 3-component intensity mixture fitted on training images. latent (P2b): a co-trained 16-class "
+        "parcellation kept consistent under the warp, informative and invariant to intensity changes. "
+        "foundation (P2c): cosine similarity of frozen anatomix features (pip install anatomix first). "
+        "learned (round 2): 1 - cosine of a frozen feature net (--feature_ckpt; experiments.train_features, tag rounds-final).",
+    )
+    group.add_argument(
+        "--feature_ckpt",
+        default="",
+        help="--anatomy_loss learned: checkpoint written by experiments.train_features (git tag rounds-final).",
+    )
+    group.add_argument(
+        "--feature_mode",
+        type=str,
+        choices=["warped_image", "warped_features"],
+        default="warped_image",
+        help="--anatomy_loss learned: features of the warped image, or the moving image's features warped.",
+    )
+    group.add_argument(
+        "--w_anat",
+        type=float,
+        default=1.0,
+        help="Weight of the --anatomy_loss term.",
+    )
+    group.add_argument(
+        "--ncc_regions",
+        type=str,
+        choices=["none", "labels"],
+        default="none",
+        help="labels (round-1 oracle diagnostic): the local-NCC map is averaged with equal weight per labelled "
+        "structure of the fixed image instead of per voxel. The labels only re-weight the similarity and never "
+        "enter as a Dice target, yet they are supervision: the run is an upper-bound probe, not a label-free arm.",
+    )
+    group.add_argument(
+        "--certified_steps",
+        type=int,
+        default=0,
+        help="Pilot P3: sweeps of the certified local clip from identity, applied with its exact derivative "
+        "to one random crop of each output; the soft-Dice of the clipped crop joins the loss. Inference "
+        "deploys the same operator with --tto_clip_from_identity 1 --tto_clip_sweeps <same>. 0 = off.",
+    )
+    group.add_argument(
+        "--cert_patch",
+        type=int,
+        default=64,
+        help="Even crop edge for --certified_steps; Dice is scored >= 8*sweeps voxels inside its border.",
+    )
+    group.add_argument(
+        "--w_cert",
+        type=float,
+        default=1.0,
+        help="Weight of the certified-crop soft-Dice term (--certified_steps > 0).",
+    )
+    group.add_argument(
+        "--init_ckpt",
+        default="",
+        help="Initialise model weights only (strict load) and train from epoch 0 with a fresh "
+        "optimizer; unlike --resume it restores no epoch, optimizer or scaler state.",
+    )
+    group.add_argument(
+        "--finetune",
+        type=int,
+        choices=[0, 1],
+        default=0,
+        help="Keep L1, L3 and the ICON/Jacobian warm-up fully on from epoch 0 (for continuing a trained "
+        "cascade, where the warm-up ramp would switch its levels off).",
+    )
+    group.add_argument(
         "--icon_mode",
         type=str,
         choices=["l1", "l2"],
@@ -182,6 +288,12 @@ def add_ctcf_schedule_args(p: argparse.ArgumentParser) -> None:
 
 def add_ctcf_override_args(p: argparse.ArgumentParser, prefix: str = "") -> None:
     group = p.add_argument_group("CTCF architecture overrides")
+    group.add_argument(
+        f"--{prefix}input_representation",
+        choices=("raw", "mind6"),
+        default=None,
+        help=_OVERRIDE_HELP["input_representation"],
+    )
     for name in _INT_OVERRIDES:
         group.add_argument(
             f"--{prefix}{name}",
@@ -332,8 +444,46 @@ def add_ctcf_synth_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def add_ctcf_auxiliary_args(p: argparse.ArgumentParser) -> None:
+    group = p.add_argument_group("CTCF auxiliary objectives")
+    group.add_argument(
+        "--sim",
+        choices=["ncc", "mse"],
+        default="ncc",
+        help="Image similarity of the base loss.",
+    )
+    group.add_argument(
+        "--w_mse",
+        type=float,
+        default=1.0,
+        help="Weight of the MSE similarity (--sim mse).",
+    )
+    # Old IXI checkpoints fingerprint the full argument namespace, including disabled pilots.
+    # Keep their inert defaults so continuing supported recipes reproduces the same digest.
+    p.set_defaults(
+        known_warp_every=0,
+        known_warp_target="point",
+        known_warp_gamma=0.0,
+        known_warp_seed=0,
+        known_warp_anchors=2048,
+        known_warp_stats="",
+        distill_teacher="none",
+        distill_pairs="eligible",
+        distill_beta=0.0,
+        distill_seed=0,
+        energy_table="",
+        proxy_values="",
+    )
+    group.add_argument(
+        "--aux_calibrate",
+        default="",
+        help="Write the calibrated MSE weight to this JSON and exit.",
+    )
+
+
 def ctcf_overrides_from_args(args: argparse.Namespace, prefix: str = "") -> dict:
-    overrides = {name: getattr(args, f"{prefix}{name}") for name in _INT_OVERRIDES}
+    overrides = {name: getattr(args, f"{prefix}{name}", None) for name in _INT_OVERRIDES}
+    overrides["input_representation"] = getattr(args, f"{prefix}input_representation", None)
     overrides["l3_error_mode"] = getattr(args, f"{prefix}l3_error_mode")
     overrides["l3_corr_mode"] = getattr(args, f"{prefix}l3_corr_mode")
     overrides["l3_ls_space"] = getattr(args, f"{prefix}l3_ls_space")
@@ -341,3 +491,16 @@ def ctcf_overrides_from_args(args: argparse.Namespace, prefix: str = "") -> dict
     for name in _BOOL_OVERRIDES:
         overrides[name] = optional_bool(getattr(args, f"{prefix}{name}"))
     return overrides
+
+
+def ixi_similarity_weights(args) -> tuple[float, float]:
+    default = (1.0, 0.0) if args.ixi_arm == "b0" else (0.5, 0.5)
+    values = tuple(
+        default[i] if getattr(args, name, None) is None else getattr(args, name)
+        for i, name in enumerate(("ixi_t1_weight", "ixi_t2_weight"))
+    )
+    if not all(math.isfinite(v) and v >= 0 for v in values) or sum(values) == 0:
+        raise ValueError("Paired IXI similarity weights must be finite, nonnegative and not both zero")
+    if args.ixi_arm == "b0" and values[1] != 0:
+        raise ValueError("T2 similarity requires arm b1 or b2, whose training loader provides true T2")
+    return values
