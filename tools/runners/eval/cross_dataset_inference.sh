@@ -155,7 +155,7 @@ if [ "$MISSING" -gt 0 ] && [ "$DRY_RUN" -eq 0 ]; then
   echo "         UTSR OASIS  -> \$EXP_UTSR_OASIS   (default: $EXP_UTSR_OASIS)"
   echo "         UTSR IXI    -> \$EXP_UTSR_IXI     (default: $EXP_UTSR_IXI)"
   echo "       Override any of them via env vars, e.g.:"
-  echo "         EXP_TMDCA_OASIS=TM_DCA_OASIS_actual_name bash tools/runners/cross_dataset_inference.sh ..."
+  echo "         EXP_TMDCA_OASIS=TM_DCA_OASIS_actual_name bash tools/runners/eval/cross_dataset_inference.sh ..."
   echo "       Or pass a full path via CKPT_TMDCA_OASIS=/abs/path/best.pth"
   exit 1
 fi

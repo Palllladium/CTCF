@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# Loss-ablation EVAL (inference only). Scores the 8 loss_ablation.sh checkpoints by the metric of record =
-# POST-repair certified Dice (the guarantee lives at inference, so the winner is the loss config whose REPAIRED
-# field has the highest certified Dice, NOT the highest feed-forward Dice). For each checkpoint: feed-forward
-# vs certified trilinear-repair, Dice + cert + fold%. Same VM-Unified anchor + chain repair as stageb_repair_eval
-# so numbers are directly comparable. OASIS only (the ablation trains OASIS).
-#
-# The table is descriptive: conclusions must be computed from the observed rows, not declared in advance.
+# Evaluate the ten recovered P18 checkpoints on OASIS, before and after repair.
+# Descriptive comparison only; the caller checks each result directory.
 set -e
 
 GPU="${GPU:-0}"

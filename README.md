@@ -1,6 +1,6 @@
 # CTCF: Cascade Transformer for Coarse-to-Fine Unsupervised Medical Image Registration
 
-> **Status (August 2026):** The frozen source snapshot for the published CTCF paper is
+> **Source versions:** The frozen source snapshot for the published CTCF paper is
 > tag **v1.0**. The current tree keeps the paper training and inference entry points while
 > adding backbone-pluggable models, exact topology checks, and reusable post-inference
 > research utilities. The metrics below refer to the published v1.0 protocol.
@@ -71,6 +71,26 @@ All Dice improvements are statistically significant (p < 0.001, Wilcoxon signed-
 conda env create -f environment.yml
 conda activate ctcf
 ```
+
+The base environment covers registration and inference. For IXI preparation
+and the full test suite, also install SimpleITK:
+
+```bash
+python -m pip install SimpleITK
+python -m pytest -q tools/analysis/tests tools/dev/check_certificate_soundness.py
+python -m tools.dev.check_quality --full
+```
+
+- For Mamba backbones, match [mamba-ssm](https://github.com/state-spaces/mamba#installation)
+  and the CUDA extensions to the installed PyTorch build.
+- CorrMLP and SACB wrappers require separate local source files. Respect upstream
+  licensing (CorrMLP: GPL-3.0; SACB: no declared license). With permission,
+  restore the corresponding implementation files listed in `.gitignore` from
+  `stage5-final` into the same paths; do not stage them.
+- The optional transfer test needs `jd_curl` from [SeqVP](https://github.com/Zhaobh0620/seq_vp_3d/tree/ffef26513c88182caf3add70c4b5185bbc6dbb75).
+  Use an isolated environment or expose the checkout on `PYTHONPATH` with
+  compatible dependencies. The integration test skips if the module is absent.
+  Historical SyN workflows require `antspyx`, not needed by the current suite.
 
 ## Datasets
 
@@ -386,24 +406,40 @@ claim topology certification or repair of raw LUMIR predictions.
 Pretests run by default. With an explicit `PRETESTS=0`, `pretests.log` says `SKIPPED` and the package has no
 successful pretest exit-code entry; `COMPLETE` then describes only the steps that were enabled.
 
-## Certified Search Research Utilities
+## Final-field verification
 
-The completed C0–C7 inference-gate producers are no longer duplicated in the
-active tree. Their exact source revisions remain available through Git, and
-the read-only registry records the corresponding commits and compact result
-products. The reusable numerical core lives in `tools.analysis.search`:
+Use `python -m tools.analysis.certificate.field_audit --help` for saved fields.
+The certificate concerns the continuous piecewise-trilinear extension of the
+stored displacement, not the pre-rounding map or anatomical accuracy. A global
+conclusion requires both the cell and boundary conditions. An inconclusive
+Bernstein test is not a negative determinant witness. Recheck the actual saved
+bytes after repair, composition or conversion.
 
-- `transaction` — materialization, exact checks, acceptance, and byte-exact rollback;
-- `cost_volume`, `multiscale`, `intensity`, `pyramid`, and `learned` — reusable proposal primitives;
-- `metrics` — explicitly identified geometry metrics;
-- `history` — the standard-library-only registry verifier.
+`experiments/certificate/` separates candidate generation and comparisons
+from exact cell arithmetic in `utils/cert_cells.py`. SeqVP external-field
+admission is not a full optimization run. OASIS LIA/RAS conversion is distinct
+from IXI voxel-grid transfer.
 
-If the compact historical products are present under `results/`, verify all
-known C0–C7/NUMSTAB products with:
+## Historical workflows
+
+| Tag | Source snapshot |
+| --- | --- |
+| `v1.0` | Original paper and R1–R6 ablations |
+| `stage5-final` | Stage 5, search history verifier, legacy phase and P18 runners |
+| `matching-rank1-final` | Matching and rank-one pilots |
+| `factorial-boundary-final` | Factorial and boundary studies; complete legacy `archive/` |
+| `contrast-pilots-final` | Paired IXI, SyN, morphology and SeqVP pilots |
+| `elcon-pre-review` | Frozen field replay, panel, transfer, refinement and review |
+
+Use a separate checkout rather than copying old scripts into the current tree:
 
 ```bash
-python -m tools.analysis.search.history verify-known --results-root results
+git fetch origin --tags
+git worktree add --detach ../CTCF-replay elcon-pre-review
 ```
+
+Tags preserve code, not input data, weights, environments or results. Some
+legacy scripts already required local paths or older flags at the time of archival.
 
 ## Project Structure
 
@@ -422,6 +458,7 @@ models/{VoxelMorph,LKUNet,MambaMorph,VMambaMorph,EfficientMorph}/
 experiments/
   train_*.py            # CTCF, baseline, and pluggable-backbone training entry points
   inference.py          # Unified inference and evaluation
+  certificate/          # Readout, repair diagnostics, comparison and external adapters
   core/
     path_profiles.py    # Explicit local/remote dataset profiles
     train_runtime.py    # Shared training runtime
@@ -430,6 +467,9 @@ experiments/
 
 utils/
   losses.py         # NCC, ICON, Jacobian, diffusion regularization
+  cert_exact.py     # Stored-field certificate
+  cert_boundary.py  # Boundary conditions and global verdict
+  cert_cells.py     # Exact witnesses and adaptive subdivision
   field.py          # Flow composition, warping, identity grid
   validation.py     # Dice, SDlogJ, fold% evaluation
   spatial.py        # SpatialTransformer
@@ -440,17 +480,17 @@ datasets/
 
 tools/
   analysis/
-    search/          # Reusable certified-search core and historical verifier
-    tests/search/    # Search-core and registry contracts
+    certificate/     # Field audits and command-line verification
+    preparation/     # Dataset preparation
+    tests/           # Domain tests and runner fixtures
     compute_stats.py # Statistical tests (Wilcoxon, Hodges-Lehmann)
     model_complexity.py
   runners/
     train/           # Active training protocols
     eval/            # Evaluation and checkpoint validation
     topology/        # Exact-certificate and repair studies
-    archive/         # Historical runner scripts retained as code provenance
+    adapt/           # Test-time adaptation
   dev/               # Repository quality and invariant checks
-  paper/             # Figure and table generation scripts
 ```
 
 ## Notes

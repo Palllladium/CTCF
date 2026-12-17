@@ -461,9 +461,18 @@ def add_ctcf_auxiliary_args(p: argparse.ArgumentParser) -> None:
     # Old IXI checkpoints fingerprint the full argument namespace, including disabled pilots.
     # Keep their inert defaults so continuing supported recipes reproduces the same digest.
     p.set_defaults(
-        known_warp_every=0, known_warp_target="point", known_warp_gamma=0.0, known_warp_seed=0,
-        known_warp_anchors=2048, known_warp_stats="", distill_teacher="none", distill_pairs="eligible",
-        distill_beta=0.0, distill_seed=0, energy_table="", proxy_values="",
+        known_warp_every=0,
+        known_warp_target="point",
+        known_warp_gamma=0.0,
+        known_warp_seed=0,
+        known_warp_anchors=2048,
+        known_warp_stats="",
+        distill_teacher="none",
+        distill_pairs="eligible",
+        distill_beta=0.0,
+        distill_seed=0,
+        energy_table="",
+        proxy_values="",
     )
     group.add_argument(
         "--aux_calibrate",

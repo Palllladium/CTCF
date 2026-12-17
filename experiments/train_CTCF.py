@@ -590,10 +590,7 @@ def main(args=None):
     world = int(os.environ.get("WORLD_SIZE", "1"))
     if (world > 1 or args.global_batch_size) and args.ds != "LUMIR":
         raise ValueError("global batch/DDP is currently supported for the LUMIR training protocol")
-    if args.global_batch_size and (
-        args.anatomy_loss != "none"
-        or (args.ema_decay > 0 and args.ema_lambda > 0)
-    ):
+    if args.global_batch_size and (args.anatomy_loss != "none" or (args.ema_decay > 0 and args.ema_lambda > 0)):
         raise ValueError(
             "global-batch LUMIR uses the core CTCF losses; historical auxiliary pilot state is not resumable"
         )

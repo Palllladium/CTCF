@@ -3,8 +3,8 @@ Model complexity report for the paper: params, FLOPs, peak VRAM, inference throu
 Reports one line per model/configuration at the OASIS/IXI input shape (160, 192, 224).
 
 Usage:
-  python tools/model_complexity.py --gpu 0
-  python tools/model_complexity.py --gpu 0 --out results/model_complexity.csv --warmup 3 --iters 10
+  python -m tools.analysis.model_complexity --gpu 0
+  python -m tools.analysis.model_complexity --gpu 0 --out results/model_complexity.csv --warmup 3 --iters 10
 
 Notes:
   - FLOPs use thop if installed, otherwise fvcore if installed, otherwise reported as "n/a".
