@@ -292,6 +292,8 @@ Use [field_audit](tools/analysis/certificate/field_audit.py) to screen saved dis
 A global certificate for the final piecewise-trilinear map requires both
 [cell](utils/cert_exact.py) and [boundary](utils/cert_boundary.py) checks.
 Failure to certify does not prove folding.
+[Q1 spectral bounds](utils/spectral/) and [paired IXI validation](tools/runners/topology/spectral_validation.sh)
+use voxel coordinates; see `--help` for inputs and compute options.
 
 ## Historical workflows
 
