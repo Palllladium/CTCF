@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+type: software
+title: 'CTCF: Cascade Transformer for Coarse-to-Fine registration'
+message: 'If you use CTCF, please cite the journal article below. Cite the pretrained checkpoints separately if used.'
+authors:
+  - family-names: Pasenko
+    given-names: Daniil
+repository-code: 'https://github.com/Palllladium/CTCF'
+preferred-citation:
+  type: article
+  title: 'CTCF: A Three-Level Coarse-to-Fine Cascade for Unsupervised Deformable Medical Image Registration'
+  authors:
+    - family-names: Pasenko
+      given-names: Daniil
+    - family-names: Davydov
+      given-names: Roman
+  journal: Machine Learning and Knowledge Extraction
+  year: 2026
+  volume: 8
+  issue: 5
+  start: 122  # Article identifier, as indexed in the Crossref page field.
+  doi: 10.3390/make8050122

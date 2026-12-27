@@ -1,25 +1,22 @@
-# CTCF: Cascade Transformer for Coarse-to-Fine Unsupervised Medical Image Registration
+# CTCF: Unsupervised Deformable 3D Medical Image Registration
 
-> **Source versions:** The frozen source snapshot for the published CTCF paper is
-> tag **v1.0**. The current tree keeps the paper training and inference entry points while
-> adding backbone-pluggable models, exact topology checks, and reusable post-inference
-> research utilities. The metrics below refer to the published v1.0 protocol.
+**Journal article:** Daniil Pasenko and Roman Davydov. [CTCF: A Three-Level Coarse-to-Fine Cascade for Unsupervised Deformable Medical Image Registration](https://doi.org/10.3390/make8050122). *Machine Learning and Knowledge Extraction* **8**(5), 122 (2026).
 
-A three-level coarse-to-fine cascade framework for unsupervised deformable 3D medical image registration.
+CTCF (*Cascade Transformer for Coarse-to-Fine registration*) is a three-level PyTorch cascade for brain MRI registration.
 
-**Paper (preprint):** [CTCF: A Three-Level Coarse-to-Fine Cascade for Unsupervised Deformable Medical Image Registration](https://doi.org/10.20944/preprints202604.0580.v1) — Preprints.org, 2026.
+[Results](#results) · [Pretrained checkpoints](#pretrained-checkpoints) · [Quick start](#quick-start) · [Citation](#citation)
 
-**Pretrained checkpoints:** [10.5281/zenodo.19665292](https://doi.org/10.5281/zenodo.19665292) — CTCF and both baselines on OASIS + IXI.
+> **Paper vs. development:** [v1.0](https://github.com/Palllladium/CTCF/tree/v1.0) is the original source release for the OASIS and IXI benchmarks. The results below describe the published configurations, not the additional backbones, LUMIR workflows or field checks on `main`.
 
 ## Architecture
 
-CTCF wraps a lightweight coarse-and-refine envelope around an existing single-pass registration backbone (TransMorph-DCA):
+The published CTCF model wraps a lightweight coarse-and-refine envelope around an existing single-pass registration backbone (TransMorph-DCA):
 
 - **Level 1** — CoarseFlowNet (3.19M params): convolutional U-Net at 1/4 resolution for global alignment.
 - **Level 2** — Swin-DCA + SR decoder (287.11M params): dual-stream Swin Transformer with DCA at 1/2 resolution.
 - **Level 3** — FlowRefiner (5.66M params): error-driven convolutional U-Net at 1/2 resolution using NCC error maps.
 
-Total: **295.96M** parameters. Levels 1 and 3 add only **3.0%** overhead over the TransMorph-DCA backbone.
+Total: **295.96M** parameters. Levels 1 and 3 account for **3.0%** of this total (8.85M parameters).
 
 A smoothstep warmup schedule gradually activates the outer cascade levels during training.
 
@@ -33,13 +30,13 @@ A smoothstep warmup schedule gradually activates the outer cascade levels during
 
 ## Results
 
-All models trained **unsupervised** (NCC + regularization, no segmentation labels during training).
+Test means are from Tables 4–5 of the [journal article](https://doi.org/10.3390/make8050122); parameter counts are from Table 8. CTCF, [TransMorph-DCA](https://github.com/junyuchen245/TransMorph_DCA) and [UTSRMorph](https://github.com/Runshi-Zhang/UTSRMorph) were trained without segmentation labels. Higher Dice is better; lower HD95, SDlogJ and Fold% are better.
 
 ### OASIS (19 test pairs)
 
 | Method | Dice | HD95 | SDlogJ | Fold% | Params |
 |--------|------|------|--------|-------|--------|
-| TransMorph-DCA | 0.8145 | 1.848 | 0.0805 | 0.264 | 283.93M |
+| TransMorph-DCA | 0.8145 | 1.848 | 0.0805 | **0.264** | 283.93M |
 | UTSRMorph (Large) | 0.8172 | 1.890 | 0.1015 | 0.890 | 421.50M |
 | **CTCF (ours)** | **0.8208** | **1.790** | **0.0797** | 0.523 | 295.96M |
 
@@ -51,7 +48,7 @@ All models trained **unsupervised** (NCC + regularization, no segmentation label
 | UTSRMorph (IXI-Large) | 0.7602 | 3.012 | 0.0627 | 0.677 | 152.23M |
 | **CTCF (ours)** | **0.7624** | **2.843** | **0.0594** | **0.561** | 295.96M |
 
-All Dice improvements are statistically significant (p < 0.001, Wilcoxon signed-rank test).
+For Dice, the paper reports *p* < 0.001 for CTCF versus each baseline on each dataset (paired Wilcoxon signed-rank tests, Tables 6–7).
 
 ### Visual Comparison
 
@@ -94,6 +91,8 @@ python -m tools.dev.check_quality --full
 
 ## Datasets
 
+Review the [OASIS data use agreement](https://www.oasis-brains.org/) and [IXI license](https://brain-development.org/ixi-dataset/) before using the data.
+
 Both datasets are used in their `.pkl`-format preprocessed versions
 redistributed by the [TransMorph project][transmorph-repo]:
 
@@ -135,9 +134,9 @@ add a machine-specific profile in `path_profiles.py` and select it explicitly.
 
 ## Pretrained Checkpoints
 
-Pretrained weights for CTCF and both baselines on both datasets are hosted on
-Zenodo: **[10.5281/zenodo.19665292](https://doi.org/10.5281/zenodo.19665292)**
-(record page: <https://zenodo.org/records/19665292>).
+CTCF, TransMorph-DCA and UTSRMorph weights for OASIS and IXI are available in a separate
+Zenodo record: **[10.5281/zenodo.19665292](https://doi.org/10.5281/zenodo.19665292)**
+(checkpoints, not a software DOI).
 
 The bundle is split into three archives — one per model family (`CTCF`,
 `TM-DCA`, `UTSRMorph`). Download all three and extract them into a common
@@ -174,7 +173,7 @@ python -m experiments.train_TransMorphDCA --ds OASIS --3
 python -m experiments.train_UTSRMorph --ds OASIS --3
 ```
 
-### Inference — Reproducing the Paper Metrics
+### Inference — OASIS and IXI checkpoints
 
 **CTCF (ours):**
 
@@ -218,7 +217,7 @@ Per-case metrics are written to
 `results/infer/<DS>/<model>/best/per_case.csv`, and aggregate mean±std to
 `summary.json` alongside it.
 
-### Cross-Dataset Zero-Shot (Table 6 in paper)
+### Cross-Dataset Zero-Shot (journal article, Table 9)
 
 ```bash
 CKPT_CTCF_OASIS=Checkpoints/CTCF/OASIS/best.pth \
@@ -283,7 +282,7 @@ Rounds:
 
 The [LUMIR runner](tools/runners/train/lumir.sh) documents the data layout and GPU settings.
 It trains on [LUMIR 2024](https://github.com/JHU-MedImage-Reg/LUMIR_L2R) images without labels.
-Public [LUMIR 2025](https://github.com/JHU-MedImage-Reg/LUMIR25_L2R) coarse labels are for
+Public [LUMIR 2025](https://github.com/JHU-MedImage-Reg/LUMIR25_L2R25) coarse labels are for
 validation only, not the official fine-label score.
 
 ## Final-field verification
@@ -293,7 +292,7 @@ A global certificate for the final piecewise-trilinear map requires both
 [cell](utils/cert_exact.py) and [boundary](utils/cert_boundary.py) checks.
 Failure to certify does not prove folding.
 [Q1 spectral bounds](utils/spectral/) and [paired IXI validation](tools/runners/topology/spectral_validation.sh)
-use voxel coordinates; see `--help` for inputs and compute options.
+use voxel coordinates. The GPU checks compile CUDA kernels via `torch.cuda._compile_kernel`.
 
 ## Historical workflows
 
@@ -302,27 +301,20 @@ use commit `0e57d7b` in a separate worktree rather than resuming with the curren
 
 ## Citation
 
-Main paper (preprint):
+Please cite the journal article for the method. If you use the [pretrained checkpoints](https://doi.org/10.5281/zenodo.19665292), cite that record separately. For reproducibility, report the code tag or commit you ran.
 
 ```bibtex
 @article{pasenko2026ctcf,
-  author  = {Pasenko, Daniil V. and Davydov, Roman},
+  author  = {Pasenko, Daniil and Davydov, Roman},
   title   = {{CTCF}: A Three-Level Coarse-to-Fine Cascade for Unsupervised Deformable Medical Image Registration},
-  journal = {Preprints},
+  journal = {Machine Learning and Knowledge Extraction},
   year    = {2026},
-  doi     = {10.20944/preprints202604.0580.v1}
+  volume  = {8},
+  number  = {5},
+  pages   = {122},
+  doi     = {10.3390/make8050122}
 }
 ```
 
-Earlier conference version (ElCon-CN 2026):
-
-```bibtex
-@inproceedings{pasenko2026ctcf_elcon,
-  author    = {Pasenko, Daniil V.},
-  title     = {{CTCF}: Cascaded Transformer with Cross-Attention and Super-Resolution for Unsupervised Medical Image Registration},
-  booktitle = {2026 ElCon Conference of Young Researchers (ElCon-CN)},
-  pages     = {120--127},
-  year      = {2026},
-  doi       = {10.1109/ElCon-CN69892.2026.11414003}
-}
-```
+- **Earlier version of the article:** [Preprints.org, v1](https://doi.org/10.20944/preprints202604.0580.v1).
+- **Separate conference paper:** Daniil V. Pasenko. [CTCF: Cascaded Transformer with Cross-Attention and Super-Resolution for Unsupervised Medical Image Registration](https://doi.org/10.1109/ElCon-CN69892.2026.11414003). ElCon-CN 2026, pp. 120–127.
