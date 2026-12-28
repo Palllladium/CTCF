@@ -58,6 +58,10 @@ For Dice, the paper reports *p* < 0.001 for CTCF versus each baseline on each da
 
 ### Qualitative Examples
 
+The panels correspond to Figs. 13–14 of [Pasenko & Davydov (2026)](https://doi.org/10.3390/make8050122)
+with a different layout. See the [article license](https://creativecommons.org/licenses/by/4.0/)
+and [dataset terms](#datasets).
+
 | OASIS | IXI |
 |:-----:|:---:|
 | ![Qualitative OASIS](figures/qualitative_oasis_v2.png) | ![Qualitative IXI](figures/qualitative_ixi_v2.png) |
@@ -80,10 +84,10 @@ python -m tools.dev.check_quality --full
 
 - For Mamba backbones, match [mamba-ssm](https://github.com/state-spaces/mamba#installation)
   and the CUDA extensions to the installed PyTorch build.
-- CorrMLP and SACB wrappers require separate local source files. Respect upstream
-  licensing (CorrMLP: GPL-3.0; SACB: no declared license). With permission,
-  restore the corresponding implementation files listed in `.gitignore` from
-  `stage5-final` into the same paths; do not stage them.
+- The published CTCF and TransMorph-DCA commands need no extra baseline ports.
+  UTSRMorph, LKU-Net, EfficientMorph, VoxelMorph, CorrMLP and SACB require separate,
+  compatible local implementations you are authorized to use (paths in `.gitignore`).
+  Public source or checkpoint access does not imply redistribution rights.
 - The optional transfer test needs `jd_curl` from [SeqVP](https://github.com/Zhaobh0620/seq_vp_3d/tree/ffef26513c88182caf3add70c4b5185bbc6dbb75).
   Use an isolated environment or expose the checkout on `PYTHONPATH` with
   compatible dependencies. The integration test skips if the module is absent.
@@ -91,7 +95,7 @@ python -m tools.dev.check_quality --full
 
 ## Datasets
 
-Review the [OASIS data use agreement](https://www.oasis-brains.org/) and [IXI license](https://brain-development.org/ixi-dataset/) before using the data.
+Review the [OASIS data use agreement](https://www.oasis-brains.org/) and [IXI license](https://creativecommons.org/licenses/by-sa/3.0/) before using the data.
 
 Both datasets are used in their `.pkl`-format preprocessed versions
 redistributed by the [TransMorph project][transmorph-repo]:
@@ -107,12 +111,16 @@ Both datasets come preprocessed to 160×192×224.
 
 If you use these data, please cite:
 
-- **OASIS:** Marcus et al., *J. Cogn. Neurosci.* 19:1498–1507 (2007);
+- **OASIS:** [Marcus et al. (2007)](https://doi.org/10.1162/jocn.2007.19.9.1498);
   Hoopes et al., *IPMI 2021* (preprocessing / HyperMorph release).
 - **IXI:** the IXI consortium at <https://brain-development.org/ixi-dataset/>.
 - **TransMorph** (for both `.pkl` distributions): Chen et al., *Med. Image
   Anal.* 82:102615 (2022).
 - **CycleMorph** (IXI atlas): Kim et al., *Med. Image Anal.* 71:102036 (2021).
+
+Data were provided in part by OASIS-1 (Cross-Sectional; principal investigators:
+D. Marcus, R. Buckner, J. Csernansky and J. Morris; P50 AG05681, P01 AG03991,
+P01 AG026276, R01 AG021910, P20 MH071616, U24 RR021382).
 
 [transmorph-repo]: https://github.com/junyuchen245/TransMorph_Transformer_for_Medical_Image_Registration
 [transmorph-oasis]: https://github.com/junyuchen245/TransMorph_Transformer_for_Medical_Image_Registration/blob/main/OASIS/TransMorph_on_OASIS.md
@@ -139,7 +147,7 @@ Zenodo record: **[10.5281/zenodo.19665292](https://doi.org/10.5281/zenodo.196652
 (checkpoints, not a software DOI).
 
 The bundle is split into three archives — one per model family (`CTCF`,
-`TM-DCA`, `UTSRMorph`). Download all three and extract them into a common
+`TM-DCA`, `UTSRMorph`). Extract only the archives you need into a common
 parent directory; each archive contributes one model subtree to a shared
 `Checkpoints/` root, yielding:
 
@@ -170,6 +178,8 @@ python -m experiments.train_CTCF --ds IXI --3
 
 # Baselines
 python -m experiments.train_TransMorphDCA --ds OASIS --3
+
+# Optional: requires the local UTSRMorph port
 python -m experiments.train_UTSRMorph --ds OASIS --3
 ```
 
@@ -201,7 +211,7 @@ python -m experiments.inference --model tm-dca \
   --ds IXI --3 --use_test --hd95
 ```
 
-**UTSRMorph** (the config key differs between OASIS and IXI):
+**UTSRMorph** (optional local port; the config key depends on the dataset):
 
 ```bash
 python -m experiments.inference --model utsrmorph \
@@ -218,6 +228,8 @@ Per-case metrics are written to
 `summary.json` alongside it.
 
 ### Cross-Dataset Zero-Shot (journal article, Table 9)
+
+The full comparison below also requires the local UTSRMorph port and both of its checkpoints.
 
 ```bash
 CKPT_CTCF_OASIS=Checkpoints/CTCF/OASIS/best.pth \
@@ -298,6 +310,12 @@ use voxel coordinates. The GPU checks compile CUDA kernels via `torch.cuda._comp
 
 Use `git tag -l` to find archived workflows. For retired training objectives,
 use commit `0e57d7b` in a separate worktree rather than resuming with the current trainer.
+
+## License
+
+Original CTCF code is licensed under the [MIT License](LICENSE). Third-party code
+retains its [own terms](NOTICES.txt). The software license does not cover datasets,
+pretrained checkpoints or figures.
 
 ## Citation
 

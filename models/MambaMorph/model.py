@@ -7,7 +7,7 @@ Paper:   Wang et al., "Mamba-based deformable medical image registration with an
          annotated brain MR-CT dataset", 2025 (arXiv:2401.13934)
 License: MIT (Copyright (c) 2024 Guo-Stone)
 
-Self-contained port of mambamorph/torch/, with the dependency graph collapsed and:
+Modified for CTCF: consolidated the network and spatial layers in one module.
   - removed the hardcoded sys.path append to the author's local voxelmorph-dev clone;
   - removed `.cuda()` hardcoding in `SinPositionalEncoding3D` and `MambaMorph.__init__`;
   - registered `inv_freq` as a buffer so positional encoding follows .to(device);

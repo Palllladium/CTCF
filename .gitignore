@@ -39,9 +39,16 @@ results/
 *.ckpt
 *.npz
 
-# Licensed third-party baseline ports (CorrMLP: GPL-3.0; SACB-Net: no licence declared).
-# Kept locally, not distributed. Restore a copy from history when needed, e.g.
-#   git show stage5-final:models/CorrMLP/networks.py > models/CorrMLP/networks.py
+# Optional third-party ports: supply compatible local files only if authorized.
+/models/UTSRMorph/model.py
+/models/UTSRMorph/configs.py
+/models/LKUNet/model.py
+/models/LKUNet/configs.py
+/models/EfficientMorph/model.py
+/models/EfficientMorph/configs.py
+/models/VoxelMorph/model.py
+/models/VoxelMorph/configs.py
+/models/VoxelMorph/wrapper.py
 models/CorrMLP/networks.py
 models/SACB/SACB1.py
 models/SACB/model.py

@@ -6,7 +6,10 @@ from torch import nn
 
 
 class SpatialTransformer(nn.Module):
-    """Voxel-unit displacement warp via grid_sample with align_corners=False."""
+    """TransMorph-DCA warp modified for CTCF: explicit ij indexing and a non-persistent grid.
+
+    Voxel displacements use the checkpoint convention (align_corners=False).
+    """
 
     def __init__(self, size, mode: str = "bilinear"):
         super().__init__()
