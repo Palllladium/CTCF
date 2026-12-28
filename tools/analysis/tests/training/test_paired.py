@@ -131,7 +131,7 @@ def test_native_trainer_executes_the_paired_step_with_a_fresh_optimizer(arm, ncc
     assert runner.optimizer.state and all(torch.isfinite(p).all() for p in runner.model.parameters())
 
 
-def test_region_averaged_training_honors_the_stable_ncc_mode(monkeypatch):
+def test_training_honors_the_stable_ncc_mode(monkeypatch):
     from utils import losses
 
     monkeypatch.setattr(cascade, "_build_level2", lambda config, _: TinyL2(config))
@@ -150,8 +150,6 @@ def test_region_averaged_training_honors_the_stable_ncc_mode(monkeypatch):
             "fp32",
             "--ncc_mode",
             "stable",
-            "--ncc_regions",
-            "labels",
             "--w_reg",
             "1",
         ]
@@ -165,8 +163,7 @@ def test_region_averaged_training_honors_the_stable_ncc_mode(monkeypatch):
 
     monkeypatch.setattr(losses, "stable_ncc_map", observe)
     x, y = [torch.rand(1, 1, 32, 32, 32) for _ in range(2)]
-    labels = torch.ones_like(x, dtype=torch.long)
-    loss, logs = runner.train_step([x, y, labels, labels], 0)
+    loss, logs = runner.train_step([x, y], 0)
     assert len(calls) == 2 and -1 <= logs["ncc"] <= 0
     loss.backward()
     assert torch.isfinite(loss)

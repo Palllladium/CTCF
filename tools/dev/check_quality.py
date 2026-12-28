@@ -224,6 +224,14 @@ def check_public_hygiene(results: Results) -> None:
 
 
 def smoke_vxm(results: Results) -> None:
+    required = ("model.py", "configs.py", "wrapper.py")
+    missing = [name for name in required if not (REPO_ROOT / "models/VoxelMorph" / name).is_file()]
+    if len(missing) == len(required):
+        results.add("skip", "VxM wrapper forward", "optional local VoxelMorph port not installed")
+        return
+    if missing:
+        results.add("fail", "VxM wrapper forward", f"incomplete local VoxelMorph port: missing {missing[0]}")
+        return
     try:
         import torch
     except ModuleNotFoundError:

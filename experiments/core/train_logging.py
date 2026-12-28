@@ -21,9 +21,6 @@ ITER_LOG_KEYS: tuple[tuple[str, str], ...] = (
     ("icon", "icon"),
     ("jac", "jac"),
     ("dice", "dice"),
-    ("anat", "anat"),
-    ("cert", "cert"),
-    ("k_eff", "k_eff"),
     ("dice_tr", "dice_tr"),
 )
 

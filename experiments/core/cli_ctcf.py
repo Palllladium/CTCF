@@ -27,7 +27,7 @@ _OVERRIDE_HELP = {
     "l3_full_res": "run L3 at full-res.",
     "l3_svf": "integrate L3 delta as SVF via scaling-and-squaring.",
     "l3_ls_space": "INFERENCE-ONLY certified line-search: clip each L3 update to the largest "
-    "trilinear-diffeomorphic fraction. off (default) | vel (integrate t*delta per probe) | disp "
+    "locally admissible trial fraction. off (default) | vel (integrate t*delta per probe) | disp "
     "(integrate once, scale the increment).",
     "l3_ls_eps": "certificate margin for --*l3_ls_space (tri_cert_bound >= eps at each L3 step).",
 }
@@ -79,7 +79,34 @@ def add_ctcf_train_args(p: argparse.ArgumentParser) -> None:
     add_ctcf_mechanism_args(p)
     add_ctcf_reg_mode_args(p)
     add_ctcf_synth_args(p)
-    add_ctcf_auxiliary_args(p)
+
+    # Old IXI checkpoints fingerprint the full argument namespace, including disabled pilots.
+    # Keep their inert defaults so continuing supported recipes reproduces the same digest.
+    p.set_defaults(
+        anatomy_loss="none",
+        feature_ckpt="",
+        feature_mode="warped_image",
+        w_anat=1.0,
+        ncc_regions="none",
+        certified_steps=0,
+        cert_patch=64,
+        w_cert=1.0,
+        ema_decay=0.0,
+        ema_lambda=0.0,
+        aux_calibrate="",
+        known_warp_every=0,
+        known_warp_target="point",
+        known_warp_gamma=0.0,
+        known_warp_seed=0,
+        known_warp_anchors=2048,
+        known_warp_stats="",
+        distill_teacher="none",
+        distill_pairs="eligible",
+        distill_beta=0.0,
+        distill_seed=0,
+        energy_table="",
+        proxy_values="",
+    )
 
 
 def add_ctcf_model_args(p: argparse.ArgumentParser) -> None:
@@ -115,6 +142,18 @@ def add_ctcf_model_args(p: argparse.ArgumentParser) -> None:
 def add_ctcf_loss_args(p: argparse.ArgumentParser) -> None:
     group = p.add_argument_group("CTCF losses")
     group.add_argument(
+        "--sim",
+        choices=["ncc", "mse"],
+        default="ncc",
+        help="Image similarity of the base loss.",
+    )
+    group.add_argument(
+        "--w_mse",
+        type=float,
+        default=1.0,
+        help="Weight of the MSE similarity (--sim mse).",
+    )
+    group.add_argument(
         "--w_ncc",
         type=float,
         default=1.0,
@@ -143,17 +182,15 @@ def add_ctcf_loss_args(p: argparse.ArgumentParser) -> None:
         type=str,
         choices=["central", "digital", "trilinear"],
         default="central",
-        help="Jacobian penalty: central (legacy detJ, inert on SVF fields), digital (hinge on the ten "
-        "Liu-et-al. determinants), or trilinear (hinge on the deployed grid_sample warp — the criterion "
-        "we certify). Default central keeps every prior run reproducible.",
+        help="Jacobian penalty: central differences (default), digital (ten Liu et al. determinants), "
+        "or trilinear. These training penalties do not certify the saved field.",
     )
     group.add_argument(
         "--tri_pen_mode",
         type=str,
         choices=["bernstein", "sampled"],
         default="bernstein",
-        help="For --jac_mode trilinear: bernstein (sound 27-coefficient hinge) or sampled (cheaper "
-        "interior-lattice proxy).",
+        help="For --jac_mode trilinear: bernstein (27-coefficient hinge) or sampled (cheaper interior-lattice proxy).",
     )
     group.add_argument(
         "--tri_pen_reduce",
@@ -161,8 +198,7 @@ def add_ctcf_loss_args(p: argparse.ArgumentParser) -> None:
         choices=["mean", "active"],
         default="mean",
         help="For --jac_mode trilinear: reduce the per-cell hinge by 'mean' (over all cells) or 'active' "
-        "(over only violating cells). active concentrates the gradient where the field actually folds, since "
-        "folds are sparse and mean smears them into a near-zero signal.",
+        "(over cells with a positive penalty, not necessarily proven folds).",
     )
     group.add_argument(
         "--log_tri_gradnorm",
@@ -170,73 +206,13 @@ def add_ctcf_loss_args(p: argparse.ArgumentParser) -> None:
         choices=[0, 1],
         default=0,
         help="For --jac_mode trilinear: also log the L2 norm of the penalty's gradient w.r.t. the field "
-        "(a decoupled extra backward). Off by default; enable for the scale-matched TRI_ACTIVE sweep to "
-        "watch the runaway (active-reduce amplifies the gradient by ~1/active_frac as folds get sparse).",
+        "(a separate backward pass). Off by default.",
     )
     group.add_argument(
         "--w_dice",
         type=float,
         default=0.0,
-        help="Weakly-supervised soft-Dice loss weight on warped segmentations. 0 = off (unsupervised, "
-        "the default for every prior run); ~1.0 is the standard weakly-supervised setting.",
-    )
-    group.add_argument(
-        "--anatomy_loss",
-        type=str,
-        choices=["none", "gmm", "latent", "foundation", "learned"],
-        default="none",
-        help="Label-free anatomical target. gmm (P1): soft-Dice between warped and fixed soft tissue classes "
-        "of a 3-component intensity mixture fitted on training images. latent (P2b): a co-trained 16-class "
-        "parcellation kept consistent under the warp, informative and invariant to intensity changes. "
-        "foundation (P2c): cosine similarity of frozen anatomix features (pip install anatomix first). "
-        "learned (round 2): 1 - cosine of a frozen feature net (--feature_ckpt; experiments.train_features, tag rounds-final).",
-    )
-    group.add_argument(
-        "--feature_ckpt",
-        default="",
-        help="--anatomy_loss learned: checkpoint written by experiments.train_features (git tag rounds-final).",
-    )
-    group.add_argument(
-        "--feature_mode",
-        type=str,
-        choices=["warped_image", "warped_features"],
-        default="warped_image",
-        help="--anatomy_loss learned: features of the warped image, or the moving image's features warped.",
-    )
-    group.add_argument(
-        "--w_anat",
-        type=float,
-        default=1.0,
-        help="Weight of the --anatomy_loss term.",
-    )
-    group.add_argument(
-        "--ncc_regions",
-        type=str,
-        choices=["none", "labels"],
-        default="none",
-        help="labels (round-1 oracle diagnostic): the local-NCC map is averaged with equal weight per labelled "
-        "structure of the fixed image instead of per voxel. The labels only re-weight the similarity and never "
-        "enter as a Dice target, yet they are supervision: the run is an upper-bound probe, not a label-free arm.",
-    )
-    group.add_argument(
-        "--certified_steps",
-        type=int,
-        default=0,
-        help="Pilot P3: sweeps of the certified local clip from identity, applied with its exact derivative "
-        "to one random crop of each output; the soft-Dice of the clipped crop joins the loss. Inference "
-        "deploys the same operator with --tto_clip_from_identity 1 --tto_clip_sweeps <same>. 0 = off.",
-    )
-    group.add_argument(
-        "--cert_patch",
-        type=int,
-        default=64,
-        help="Even crop edge for --certified_steps; Dice is scored >= 8*sweeps voxels inside its border.",
-    )
-    group.add_argument(
-        "--w_cert",
-        type=float,
-        default=1.0,
-        help="Weight of the certified-crop soft-Dice term (--certified_steps > 0).",
+        help="Soft Dice weight on warped segmentations. Zero disables label supervision (default).",
     )
     group.add_argument(
         "--init_ckpt",
@@ -341,36 +317,24 @@ def add_ctcf_override_args(p: argparse.ArgumentParser, prefix: str = "") -> None
 def add_ctcf_mechanism_args(p: argparse.ArgumentParser) -> None:
     group = p.add_argument_group("CTCF mechanisms")
     group.add_argument(
-        "--ema_decay",
-        type=float,
-        default=0.0,
-        help="M2 EMA self-distillation: teacher decay rate (e.g., 0.999). 0 = disabled.",
-    )
-    group.add_argument(
-        "--ema_lambda",
-        type=float,
-        default=0.0,
-        help="M2 EMA self-distillation: weight on student-teacher flow L1 consistency loss. 0 = disabled.",
-    )
-    group.add_argument(
         "--w_reg_l1",
         type=float,
         default=None,
         help=(
-            "M3 cascade-aware reg: diffusion weight on phi_l1. If any of w_reg_l1/l2/l3 is set, replaces uniform w_reg."
+            "Cascade-aware reg: diffusion weight on phi_l1. If any of w_reg_l1/l2/l3 is set, replaces uniform w_reg."
         ),
     )
     group.add_argument(
         "--w_reg_l2",
         type=float,
         default=None,
-        help="M3 cascade-aware reg: diffusion weight on phi_l2_residual.",
+        help="Cascade-aware reg: diffusion weight on phi_l2_residual.",
     )
     group.add_argument(
         "--w_reg_l3",
         type=float,
         default=None,
-        help="M3 cascade-aware reg: diffusion weight on delta_l3.",
+        help="Cascade-aware reg: diffusion weight on delta_l3.",
     )
 
 
@@ -441,43 +405,6 @@ def add_ctcf_synth_args(p: argparse.ArgumentParser) -> None:
         type=int,
         default=123,
         help="Base seed for synthetic pair generation.",
-    )
-
-
-def add_ctcf_auxiliary_args(p: argparse.ArgumentParser) -> None:
-    group = p.add_argument_group("CTCF auxiliary objectives")
-    group.add_argument(
-        "--sim",
-        choices=["ncc", "mse"],
-        default="ncc",
-        help="Image similarity of the base loss.",
-    )
-    group.add_argument(
-        "--w_mse",
-        type=float,
-        default=1.0,
-        help="Weight of the MSE similarity (--sim mse).",
-    )
-    # Old IXI checkpoints fingerprint the full argument namespace, including disabled pilots.
-    # Keep their inert defaults so continuing supported recipes reproduces the same digest.
-    p.set_defaults(
-        known_warp_every=0,
-        known_warp_target="point",
-        known_warp_gamma=0.0,
-        known_warp_seed=0,
-        known_warp_anchors=2048,
-        known_warp_stats="",
-        distill_teacher="none",
-        distill_pairs="eligible",
-        distill_beta=0.0,
-        distill_seed=0,
-        energy_table="",
-        proxy_values="",
-    )
-    group.add_argument(
-        "--aux_calibrate",
-        default="",
-        help="Write the calibrated MSE weight to this JSON and exit.",
     )
 
 

@@ -5,6 +5,15 @@ extend-exclude = [
     "logs",
     "results",
     # verbatim upstream baseline code
+    "models/UTSRMorph/model.py",
+    "models/UTSRMorph/configs.py",
+    "models/LKUNet/model.py",
+    "models/LKUNet/configs.py",
+    "models/EfficientMorph/model.py",
+    "models/EfficientMorph/configs.py",
+    "models/VoxelMorph/model.py",
+    "models/VoxelMorph/configs.py",
+    "models/VoxelMorph/wrapper.py",
     "models/CorrMLP/networks.py",
     "models/SACB/SACB1.py",
     "models/SACB/model.py",
@@ -42,19 +51,12 @@ ignore = [
 
 # Upstream or vendored model code: format it, but avoid broad style churn.
 "models/TransMorph_DCA/**/*.py" = ["N", "B", "SIM", "UP", "RUF"]
-"models/UTSRMorph/**/*.py" = ["N", "B", "SIM", "UP", "RUF"]
-"models/EfficientMorph/model.py" = ["N", "B", "SIM", "UP", "RUF"]
-"models/LKUNet/model.py" = ["N", "B", "SIM", "UP", "RUF"]
 "models/MambaMorph/model.py" = ["N", "B", "SIM", "UP", "RUF"]
 "models/VMambaMorph/model.py" = ["N", "B", "SIM", "UP", "RUF"]
-"models/VoxelMorph/model.py" = ["N", "B", "SIM", "UP", "RUF"]
 
 # Config registries are mostly upstream-derived hyperparameter data.
-"models/EfficientMorph/configs.py" = ["N", "B", "SIM", "UP", "RUF"]
-"models/LKUNet/configs.py" = ["N", "B", "SIM", "UP", "RUF"]
 "models/MambaMorph/configs.py" = ["N", "B", "SIM", "UP", "RUF"]
 "models/VMambaMorph/configs.py" = ["N", "B", "SIM", "UP", "RUF"]
-"models/VoxelMorph/configs.py" = ["N", "B", "SIM", "UP", "RUF"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["models", "experiments", "utils", "datasets", "tools"]

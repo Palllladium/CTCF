@@ -1,3 +1,4 @@
+# Modified for CTCF: use a 160 x 192 x 224 input grid.
 import ml_collections
 
 

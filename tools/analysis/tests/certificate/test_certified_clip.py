@@ -5,9 +5,7 @@ import unittest
 import torch
 import torch.nn.functional as F
 
-from experiments.train_CTCF import certified_crop_warp
 from utils.field import certified_local_clip, differentiable_local_clip, trilinear_cert_bound
-from utils.spatial import SpatialTransformer
 
 
 def smooth_field(size, scale, seed, dtype=torch.float64):
@@ -51,14 +49,6 @@ class DifferentiableLocalClipTest(unittest.TestCase):
         inner = (slice(None), slice(None), *(slice(margin, size - margin),) * 3)
         block = (slice(None), slice(None), *(slice(o + margin, o + size - margin) for o in origin))
         torch.testing.assert_close(clipped[inner], full[block], rtol=0, atol=1e-12)
-
-    def test_crop_warp_samples_like_the_spatial_transformer(self):
-        sweeps, size, origin = 1, 24, (2, 4, 6)
-        flow = smooth_field((28, 30, 32), 3.0, seed=5, dtype=torch.float32)
-        moving = torch.rand(1, 4, 28, 30, 32, generator=torch.Generator().manual_seed(6))
-        warped, block = certified_crop_warp(flow, moving, sweeps, size, origin)
-        full = SpatialTransformer((28, 30, 32))(moving, differentiable_local_clip(flow, eps=0.0011, sweeps=sweeps))
-        torch.testing.assert_close(warped, full[(slice(None), slice(None), *block)], rtol=0, atol=1e-4)
 
 
 if __name__ == "__main__":

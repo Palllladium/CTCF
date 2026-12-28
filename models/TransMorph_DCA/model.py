@@ -7,8 +7,7 @@ Paper:   Chen et al., "Deformable Cross-Attention Transformer for Medical Image
          Registration", MLMI 2023 (arXiv:2303.06179)
 License: MIT (Copyright (c) 2023 Junyu Chen)
 
-Reproduced as a Paper 1 baseline; consumed via the `TransMorphCascadeAd` class
-(experiments/core/model_adapters.py).
+Modified for CTCF: SpatialTransformer uses explicit ij meshgrid indexing.
 """
 
 import numpy as np

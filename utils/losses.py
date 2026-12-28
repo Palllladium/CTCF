@@ -134,18 +134,6 @@ def stable_ncc_map(y_true: torch.Tensor, y_pred: torch.Tensor, win=None, eps: fl
     return torch.where(valid, correlation.clamp(0, 1), 0).to(y_true.dtype)
 
 
-def region_mean(values: torch.Tensor, regions: torch.Tensor) -> torch.Tensor:
-    """Mean of `values` inside each region id > 0 of `regions` (same shape), then averaged with equal weight over
-    the regions present: a 60-voxel structure counts as much as the cortex. Id 0 is ignored. A batch pools
-    regions that share an id across its items."""
-    v, r = values.reshape(-1), regions.reshape(-1).long()
-    n = int(r.max().item()) + 1
-    sums = torch.zeros(n, device=v.device, dtype=v.dtype).index_add_(0, r, v)
-    counts = torch.bincount(r, minlength=n).to(v.dtype)
-    present = counts[1:] > 0
-    return (sums[1:][present] / counts[1:][present]).mean()
-
-
 _MIND_OFFSETS = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
 
 

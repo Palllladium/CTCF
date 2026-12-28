@@ -7,7 +7,7 @@ Paper:   Wang et al., "VMambaMorph: a Visual Mamba-based Framework with Cross-Sc
          for Deformable 3D Image Registration", 2024 (arXiv:2404.05105)
 License: Apache-2.0
 
-Self-contained port of the relevant classes (mambamorph/torch/{vmamba,mamba,TransMorph}):
+Modified for CTCF: combined modules from mambamorph/torch/{vmamba,mamba,TransMorph}.
   - the 4-direction `SS2D` selective-scan block, `VSSBlock`, `VMambaLayer`, `VMambaBlock`
     encoder, and the `VMambaMorph` model are defined here;
   - common decoder / spatial-transform / VecInt blocks are imported from
