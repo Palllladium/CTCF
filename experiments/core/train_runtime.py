@@ -410,10 +410,10 @@ def run_train(args, runner, build_loaders=loaders_baseline) -> None:
         if hasattr(runner.model, "input_representation"):
             state["input_representation"] = runner.model.input_representation
         state["ncc_mode"] = getattr(args, "ncc_mode", "legacy")
-        if getattr(args, "ixi_pairs", ""):
+        if getattr(args, "ixi_pairs", "") or getattr(args, "adaptation", None):
             state["arguments"] = vars(args)
         if save_ckpt_enabled:
-            save_ckpt(state, ckpt_dir, is_best)
+            save_ckpt(state, ckpt_dir, is_best and not getattr(args, "last_only", False))
 
         metric_suffix = format_metric_suffix(ndvp, sdlogj)
         train_suffix = format_train_suffix(meters)

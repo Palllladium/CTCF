@@ -101,6 +101,10 @@ def resolve_lumir_paths(args, required: tuple[str, ...] | None = None) -> dict[s
 
 def print_experiment_header(args, ds_key: str) -> None:
     print(f">>> Experiment: {args.exp} | ds={args.ds} | paths={args.paths}")
+    if getattr(args, "adaptation", None):
+        print(f"    T1 adaptation={args.adaptation} weight={args.retention_weight} parent={args.init_ckpt}")
+        print(f"    IXI={args.ixi_manifest} OASIS={args.oasis_root}; validation=IXI pairs")
+        return
     if getattr(args, "ixi_pairs", ""):
         print(f"    Paired IXI = {args.ixi_pairs} arm={args.ixi_arm}")
         return

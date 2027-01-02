@@ -50,6 +50,14 @@ def paired_ixi_dice(flow_xy, flow_yx, x_seg, y_seg, labelled, sampler):
         return 0.5 * (soft_dice_loss(xy, y_oh) + soft_dice_loss(yx, x_oh))
 
 
+def retention_mse(flow_xy, flow_yx, parent_xy, parent_yx):
+    """Mean squared displacement change in voxel units, with equal weight per direction."""
+    return 0.5 * (
+        (flow_xy.float() - parent_xy.detach().float()).square().mean()
+        + (flow_yx.float() - parent_yx.detach().float()).square().mean()
+    )
+
+
 class Runner:
     """CTCF trainer with legacy cascade warm-up schedule and bidirectional losses."""
 
@@ -160,7 +168,7 @@ class Runner:
             )
         return d1, d2
 
-    def _pair_loss(self, x, y, x_seg, y_seg, epoch, t2=None, labelled=None):
+    def _pair_loss(self, x, y, x_seg, y_seg, epoch, t2=None, labelled=None, parent_flows=None):
         args, ctx = self.args, self.ctx
 
         schedule_max_epoch = args.schedule_max_epoch if args.schedule_max_epoch > 0 else args.max_epoch
@@ -271,6 +279,10 @@ class Runner:
             "alpha_l3": alpha_l3,
             "warm": warm,
         }
+        if parent_flows is not None:
+            penalty = retention_mse(flow_xy, flow_yx, *parent_flows)
+            loss = loss + args.retention_weight * penalty
+            logs.update(all=loss.item(), retention_mse=penalty.item())
         if labelled is not None:
             logs["dice_labelled_pairs"] = float(labelled.float().mean())
         if t2 is not None:

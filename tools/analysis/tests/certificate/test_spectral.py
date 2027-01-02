@@ -81,6 +81,10 @@ def test_incomplete_pairs_and_joint_denominator():
 )
 def test_interval_cuda():
     spectral_interval.selftest()
+    flow = torch.zeros((3, 4, 5, 6), device="cuda")
+    for scale, negative, unknown in ((0, 0, 0), (-1, 0, 60), (-2, 60, 0)):
+        flow[0] = scale * torch.arange(4, device=flow.device)[:, None, None]
+        assert spectral_interval.orientation_counts(flow) == {"cells": 60, "negative": negative, "unknown": unknown}
 
 
 def test_frozen_panel_checks_every_subject(tmp_path):

@@ -112,3 +112,21 @@ extern "C" __global__ void nine(const float *cells,unsigned char *flags,int n) {
     // A strict corner stretch bound extends to the centre by convexity.
     flags[id]=status|probe(centre[0],centre[1],centre[2],0);
 }
+
+// An interval strictly below zero at a half-grid point proves a negative determinant.
+extern "C" __global__ void negative(const float *cells, unsigned char *flags, int n) {
+    int id=blockDim.x*blockIdx.x+threadIdx.x;
+    if(id>=n) return;
+    const float *f=cells+24*id;
+    Vec e[12];
+    for(int j=0;j<3;++j) for(int t=0;t<4;++t) {
+        int s=4>>j, a=(t/s)*2*s+t%s,b=a+s;
+        e[4*j+t]={I(f[b])-f[a]+(j==0),I(f[b+8])-f[a+8]+(j==1),I(f[b+16])-f[a+16]+(j==2)};
+    }
+    flags[id]=0;
+    for(int k=0;k<27;++k) {
+        int i=k/9,j=k/3%3,h=k%3;
+        I det=dotV(blend(e,j,h),crossV(blend(e+4,i,h),blend(e+8,i,j)));
+        if(det.h<0) {flags[id]=k+1;return;}
+    }
+}

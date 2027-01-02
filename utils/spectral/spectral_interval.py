@@ -56,6 +56,22 @@ def audit(flow, separate, depth):
     return {"cells": total, "parent": parent, "unresolved": left}
 
 
+def orientation_counts(flow):
+    """Count original cells, not children. A failed determinant floor is not a negative witness."""
+    total = negative = unknown = 0
+    for nodes in slabs(flow):
+        total += len(nodes)
+        cells = nodes[refused(nodes, 2)]
+        if not len(cells):
+            continue
+        hit = torch.full((len(cells),), 255, dtype=torch.uint8, device=flow.device)
+        kernel("negative")(grid=((len(cells) + 63) // 64, 1, 1), block=(64, 1, 1), args=[cells, hit, len(cells)])
+        assert hit.max() <= 27
+        negative += int(hit.count_nonzero())
+        unknown += int(refused(cells[hit == 0], 2, children=True).view(-1, 8).any(1).sum())
+    return {"cells": total, "negative": negative, "unknown": unknown}
+
+
 def probes(nodes):
     check_nodes(nodes)
     n = len(nodes)
