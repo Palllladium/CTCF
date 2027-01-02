@@ -2,7 +2,7 @@
 # Independent one-GPU arms, not DDP. Run from a reviewed CTCF checkout.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-: "${EXPECTED_GIT_HEAD:?Set the reviewed commit}" "${GPUS:?One to three free GPU indices}"
+: "${EXPECTED_GIT_HEAD:?Set the reviewed commit}" "${GPUS:?Set free GPU indices}"
 : "${CTCF_DATA_DIR:?Set the dataset root}" "${PARENT:?Set the parent checkpoint}"
 : "${PARENT_SHA256:?Set the reviewed parent SHA256}" "${IXI_SHA256:?Set the reviewed IXI manifest SHA256}"
 py=${PYBIN:-python}
@@ -15,7 +15,13 @@ reviewed() {
 }
 reviewed
 read -ra gpu <<< "${GPUS//,/ }"
-(( ${#gpu[@]} >= 1 && ${#gpu[@]} <= 3 )) || { echo 'Specify one to three GPUs'; exit 1; }
+orders=${ADAPT_ORDERS:-1}
+case $orders in
+    1) arms=(C M U); max_gpu=3 ;;
+    2) arms=(C0 M0 U0 C1 M1 U1); max_gpu=7 ;;
+    *) echo 'ADAPT_ORDERS must be 1 or 2' >&2; exit 1 ;;
+esac
+(( ${#gpu[@]} >= 1 && ${#gpu[@]} <= max_gpu )) || { echo "Specify 1 to $max_gpu GPUs"; exit 1; }
 declare -A seen=()
 for id in "${gpu[@]}"; do
     [[ $id =~ ^(0|[1-9][0-9]*)$ && -z ${seen[$id]:-} ]] || { echo "Invalid or repeated GPU: $id"; exit 1; }
@@ -26,9 +32,10 @@ exp="ADAPT_$(date -u +%Y%m%dT%H%M%SZ)_$$"
 run=results/$exp
 mkdir -p results logs
 mkdir "$run" "logs/$exp" "$run/exit_codes"
-echo "[adapt] $run; GPUs: ${gpu[*]}"
-common=(--exp "$exp" --parent "$PARENT" --ixi-manifest "$manifest" --oasis-root "$oasis")
-required=(inputs check train_C train_M train_U eval_C eval_M eval_U eval_P summary)
+echo "[adapt] $run; orders=$orders; GPUs: ${gpu[*]}"
+common=(--orders "$orders" --exp "$exp" --parent "$PARENT" --ixi-manifest "$manifest" --oasis-root "$oasis")
+required=(inputs check eval_P summary)
+for arm in "${arms[@]}"; do required+=("train_$arm" "eval_$arm"); done
 pids=() names=()
 finish() {
     local rc=$? pid
@@ -45,7 +52,7 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-printf 'head=%s\nGPUS=%s\nOASIS=%s\n' "$EXPECTED_GIT_HEAD" "${gpu[*]}" "$oasis" > "$run/run_info.txt"
+printf 'head=%s\nGPUS=%s\nOASIS=%s\norders=%s\n' "$EXPECTED_GIT_HEAD" "${gpu[*]}" "$oasis" "$orders" > "$run/run_info.txt"
 printf '%s  %s\n' "$PARENT_SHA256" "$PARENT" "$IXI_SHA256" "$manifest" > "$run/inputs.txt"
 sha256sum -c "$run/inputs.txt" 2>&1 | tee "$run/inputs.log"
 echo 0 > "$run/exit_codes/inputs.txt"
@@ -83,12 +90,20 @@ for lib in "$nvidia"/cu13/lib "$nvidia"/cuda_nvrtc/lib; do
 done
 launch check "$(IFS=,; echo "${gpu[*]}")" adapt_evaluation check
 join
+# On seven GPUs the last device scores the shared parent during training, not again at evaluation.
+parent_stage=eval
+if (( ${#gpu[@]} > ${#arms[@]} )); then parent_stage=train; fi
 for stage in train eval; do
-    arms=(C M U); module=adapt_ctcf
-    if [[ $stage == eval ]]; then arms+=(P); module=adapt_evaluation; fi
-    for arm in "${arms[@]}"; do
+    batch=("${arms[@]}")
+    if [[ $stage == "$parent_stage" ]]; then batch+=(P); fi
+    for arm in "${batch[@]}"; do
         reviewed
-        launch "${stage}_$arm" "${gpu[${#pids[@]}]}" "$module" "$arm"
+        device=${gpu[${#pids[@]}]}
+        if [[ $stage == train && $arm != P ]]; then
+            launch "train_$arm" "$device" adapt_ctcf "$arm"
+        else
+            launch "eval_$arm" "$device" adapt_evaluation "$arm"
+        fi
         if (( ${#pids[@]} == ${#gpu[@]} )); then join; fi
     done
     if (( ${#pids[@]} )); then join; fi

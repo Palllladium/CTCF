@@ -1,6 +1,8 @@
 """Check the single-channel control, identical replay order and teacher isolation."""
 
 import copy
+import csv
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +10,7 @@ import torch
 
 from datasets.IXI import IXIPairSampler
 from experiments.adapt_ctcf import AdaptationRunner, IXIOasisSampler, recipe
-from experiments.adapt_evaluation import comparison
+from experiments.adapt_evaluation import comparison, summarize
 from experiments.core.helpers import select_lr_policy
 from experiments.train_CTCF import retention_mse
 from models.CTCF import model as cascade
@@ -16,15 +18,30 @@ from models.CTCF.configs import CONFIGS
 from tools.analysis.tests.training.tiny_l2 import TinyL2
 
 
-def test_odd_epoch_replay_and_original_ixi_draws():
-    samplers = [IXIOasisSampler(397, 294, arm != "U", 0, 399) for arm in "UMC"]
-    native = IXIPairSampler(397, 0, "", samples=399)
+@pytest.mark.parametrize(("suffix", "offset"), [("", 0), ("0", 0), ("1", 3)])
+def test_odd_epoch_replay_and_original_ixi_draws(tmp_path, suffix, offset):
+    parent = tmp_path / "parent"
+    parent.touch()
+    samplers = []
+    for arm in "UMC":
+        tag = arm + suffix
+        args = recipe(
+            SimpleNamespace(arm=tag, exp="test", parent=str(parent), ixi_manifest="", oasis_root="", workers=0)
+        )
+        assert args.exp == f"test/{tag}" and args.adaptation == arm
+        assert args.seed == 0 and args.pair_seed == offset and args.pair_order == int(suffix or 0)
+        assert args.retention_weight == (0.01 if arm == "C" else 0)
+        samplers.append(IXIOasisSampler(397, 294, args.adaptation != "U", args.pair_seed, args.max_train_iters))
+    native = IXIPairSampler(397, offset, "", samples=399)
     for epoch, old in enumerate((199, 200, 199)):
         for sampler in [*samplers, native]:
             sampler.set_epoch(epoch)
         u, m, c = map(list, samplers)
         assert u == [(False, i, j) for i, j in native]
         assert m == c and sum(pair[0] for pair in m) == old
+        assert [(a, b) for replay, a, b in m if replay] == list(
+            IXIPairSampler(294, 10000 + offset + epoch, "", samples=old)
+        )
         for k, (replay, i, j) in enumerate(c):
             assert replay == bool((epoch * 399 + k) % 2)
             assert i != j and 0 <= min(i, j) <= max(i, j) < (294 if replay else 397)
@@ -83,18 +100,17 @@ def test_replay_step_matches_m_at_zero_and_only_updates_student(monkeypatch, tmp
     assert all(torch.equal(c.parent.state_dict()[k], v) for k, v in state.items())
 
 
-def test_reciprocal_controls_include_weakest_leave_one_pair_out():
-    def panel(scores):
-        rows = []
-        for k, score in enumerate(scores):
-            row = dict.fromkeys(
-                ("dice", "cortex", "deep", "putamen", "dice_lbl_2", "dice_lbl_22", "dice_lbl_21"), score
-            )
-            row.update(hd95=1, negative=0, unknown=0, empty_warped="", empty_fixed="")
-            for pair in (f"a{k}__b{k}", f"b{k}__a{k}"):
-                rows.append(dict(row, case_id=pair))
-        return rows
+def panel(scores):
+    rows = []
+    for k, score in enumerate(scores):
+        row = dict.fromkeys(("dice", "cortex", "deep", "putamen", "dice_lbl_2", "dice_lbl_22", "dice_lbl_21"), score)
+        row.update(hd95=1, negative=0, unknown=0, empty_warped="", empty_fixed="")
+        for pair in (f"a{k}__b{k}", f"b{k}__a{k}"):
+            rows.append(dict(row, case_id=pair))
+    return rows
 
+
+def test_reciprocal_controls_include_weakest_leave_one_pair_out():
     runs = {arm: panel([0.75, 0.75, 0.75]) for arm in "PUMC"}
     assert comparison("OASIS", runs, 3)["dice_pass"]
     assert not comparison("IXI", runs, 3)["dice_pass"]
@@ -108,3 +124,34 @@ def test_reciprocal_controls_include_weakest_leave_one_pair_out():
     runs["U"][0]["case_id"] = runs["U"][1]["case_id"]
     with pytest.raises(ValueError, match="both directions"):
         comparison("IXI", runs, 3)
+
+
+def test_joint_summary_needs_both_orders_against_one_parent(tmp_path, monkeypatch):
+    def save_panel(dataset, tag, score):
+        rows = panel([score] * 3)
+        with (tmp_path / f"{dataset}_{tag}.csv").open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+
+    for tag in ("P", "U0", "C0", "M0", "U1", "M1", "C1"):
+        if tag != "P":
+            arm, i = tag
+            (tmp_path / tag).mkdir()
+            data = dict(adaptation=arm, pair_order=int(i), order=tag.replace("C", "M"))
+            (tmp_path / tag / "recipe.json").write_text(json.dumps(data))
+        for dataset in ("IXI", "OASIS"):
+            save_panel(dataset, tag, 0.875 if tag == "C0" else 0.75)
+
+    monkeypatch.setattr("experiments.adapt_evaluation.PANELS", {"IXI": 3, "OASIS": 3})
+    summarize(tmp_path, 2)
+    result = json.loads((tmp_path / "summary.json").read_text())
+    assert result["orders"]["0"]["IXI"]["dice_pass"] and not result["orders"]["1"]["IXI"]["dice_pass"]
+    assert not result["dice_pass"]  # A tie in the second order cannot be averaged away.
+    save_panel("IXI", "C1", 0.875)
+    summarize(tmp_path, 2)
+    assert json.loads((tmp_path / "summary.json").read_text())["dice_pass"]
+    for arm in "CM":
+        (tmp_path / f"{arm}1" / "recipe.json").write_text(json.dumps(dict(adaptation=arm, pair_order=1, order="M0")))
+        with pytest.raises(ValueError, match="Mismatched or repeated"):
+            summarize(tmp_path, 2)

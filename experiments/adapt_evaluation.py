@@ -138,6 +138,9 @@ def verify_training(args, arm, saved, rows, order):
     ):
         if actual[key] != getattr(args, key):
             raise ValueError(f"{arm}: different checkpoint argument: {key}")
+    # The original single-order checkpoints used the model seed directly for pair sampling.
+    if actual.get("pair_order", 0) != args.pair_order or actual.get("pair_seed", actual["seed"]) != args.pair_seed:
+        raise ValueError(f"{arm}: unexpected pair stream")
     if saved["training"]["sampler_fingerprint"] != order:
         raise ValueError(f"{arm}: unexpected training pair order")
     steps = args.max_train_iters
@@ -145,7 +148,7 @@ def verify_training(args, arm, saved, rows, order):
         raise ValueError(f"{arm}: incomplete Adam updates")
     for epoch, row in enumerate(rows):
         meters = json.loads(row["loss_meters_json"])
-        n_old = ((epoch + 1) * steps // 2 - epoch * steps // 2) if arm != "U" else 0
+        n_old = ((epoch + 1) * steps // 2 - epoch * steps // 2) if args.adaptation != "U" else 0
         if (
             int(row["epoch"]) != epoch
             or int(row["train_iterations"]) != steps
@@ -153,7 +156,7 @@ def verify_training(args, arm, saved, rows, order):
             or meters["amp_skipped"]["sum"] != 0
             or meters["oasis_pair"]["count"] != steps
             or meters["oasis_pair"]["sum"] != n_old
-            or meters.get("retention_mse", {}).get("count", 0) != (n_old if arm == "C" else 0)
+            or meters.get("retention_mse", {}).get("count", 0) != (n_old if args.adaptation == "C" else 0)
         ):
             raise ValueError(f"{arm}: incomplete updates or incorrect replay dose in epoch {epoch}")
 
@@ -208,15 +211,41 @@ def evaluate_arm(options, device, destination):
             writer.writerows(rows)
 
 
-def summarize(destination):
-    panels = {}
-    for dataset, count in PANELS.items():
-        runs = {}
-        for arm in "PUMC":
-            with (destination / f"{dataset}_{arm}.csv").open(newline="") as stream:
-                runs[arm] = list(csv.DictReader(stream))
-        panels[dataset] = comparison(dataset, runs, count)
-    payload = json.dumps(panels, indent=2, allow_nan=False)
+def summarize(destination, orders=1):
+    # P is evaluated once. Preserve the original single-order report; never pool orders as extra subjects.
+    reports = {}
+    seen = set()
+    for i in range(orders):
+        suffix = str(i) if orders == 2 else ""
+        if orders == 2:
+            hashes = {}
+            for arm in "UMC":
+                run = json.loads((destination / f"{arm}{suffix}" / "recipe.json").read_text())
+                if run["pair_order"] != i or run["adaptation"] != arm:
+                    raise ValueError(f"Unexpected recipe for {arm}{suffix}")
+                hashes[arm] = run["order"]
+            if hashes["M"] != hashes["C"] or len(set(hashes.values())) != 2 or seen.intersection(hashes.values()):
+                raise ValueError(f"Mismatched or repeated training pair order: {hashes}")
+            seen.update(hashes.values())
+        panels = {}
+        for dataset, count in PANELS.items():
+            runs = {}
+            for arm in "PUMC":
+                tag = "P" if arm == "P" else arm + suffix
+                with (destination / f"{dataset}_{tag}.csv").open(newline="") as stream:
+                    runs[arm] = list(csv.DictReader(stream))
+            panels[dataset] = comparison(dataset, runs, count)
+        reports[str(i)] = panels
+    result = reports["0"]
+    if orders == 2:
+        checks = [panel for panels in reports.values() for panel in panels.values()]
+        result = {
+            "orders": reports,
+            "dice_pass": all(p["dice_pass"] for p in checks),
+            "hd95_or_cortex_worse": any(p["hd95_or_cortex_worse"] for p in checks),
+            "either_cortex_worse": any(p["either_cortex_worse"] for p in checks),
+        }
+    payload = json.dumps(result, indent=2, allow_nan=False)
     print(payload)
     (destination / "summary.json").write_text(payload + "\n")
 
@@ -230,7 +259,7 @@ def preflight(options):
         configure_precision("bf16", torch.device("cuda", i))
     print("[check] verifying IXI T1 files")
     read_ixi_manifest(options.ixi_manifest, require_t2=False, verify_bytes=True)
-    args = recipe(SimpleNamespace(**(vars(options) | {"arm": "C"})))
+    args = recipe(SimpleNamespace(**(vars(options) | {"arm": "C0" if options.orders == 2 else "C"})))
     train, _ = build_loaders(args)
     print(f"[check] IXI {args.ixi_manifest_sha256} OASIS {args.oasis_split_sha256}")
     order = iter(train.sampler)
@@ -241,10 +270,10 @@ def preflight(options):
 
 
 def main():
-    options = parse_options(__doc__, ("check", "P", "U", "M", "C", "summary"))
+    options = parse_options(__doc__, evaluation=True)
     destination = Path("results") / options.exp
     if options.arm == "summary":
-        summarize(destination)
+        summarize(destination, options.orders)
         return
     device = setup_device()
     if device.type != "cuda":

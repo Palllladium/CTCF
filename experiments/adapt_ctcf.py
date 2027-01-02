@@ -81,7 +81,9 @@ def build_loaders(args):
     if tuple(manifest["shape"]) != (160, 192, 224):
         raise ValueError("Expected the native IXI and OASIS grid")
     train = IXIOasisT1(manifest, oasis)
-    sampler = IXIOasisSampler(len(train.paths[0]), len(oasis), args.adaptation != "U", args.seed, args.max_train_iters)
+    sampler = IXIOasisSampler(
+        len(train.paths[0]), len(oasis), args.adaptation != "U", args.pair_seed, args.max_train_iters
+    )
     args.ixi_manifest_sha256 = manifest["fingerprint"]
     args.oasis_split_sha256 = sha256_file(SPLITS / "split_manifest.json")
     order = hashlib.sha256()
@@ -126,7 +128,11 @@ def recipe(options):
     args.max_epoch, args.max_train_iters, args.seed = 3, 399, 0
     args.lr, args.precision, args.ncc_mode = 2e-5, "bf16", "stable"
     args.w_reg, args.w_icon, args.w_jac = 1.0, 0.05, 0.005
-    args.adaptation, args.retention_weight = options.arm, 0.01 if options.arm == "C" else 0.0
+    # The IXI sampler adds the epoch number. Keep model RNG fixed and use disjoint epoch streams.
+    args.adaptation = options.arm[0]
+    args.pair_order = int(options.arm[1:] or 0)
+    args.pair_seed = args.pair_order * args.max_epoch
+    args.retention_weight = 0.01 if args.adaptation == "C" else 0.0
     args.ixi_manifest, args.oasis_root = options.ixi_manifest, options.oasis_root
     args.exp, args.num_workers, args.last_only = f"{options.exp}/{options.arm}", options.workers, True
     args.init_ckpt = options.parent
@@ -134,22 +140,29 @@ def recipe(options):
     return args
 
 
-def parse_options(description, arms):
+def parse_options(description, *, evaluation=False):
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--arm", choices=arms, required=True)
+    parser.add_argument("--orders", type=int, choices=(1, 2), default=1)
+    arms_help = "U/M/C, or U0/M0/C0 and U1/M1/C1 for two orders"
+    parser.add_argument("--arm", required=True, help=arms_help + ("; P, check, summary" if evaluation else ""))
     parser.add_argument("--exp", required=True)
     parser.add_argument("--parent", required=True)
     parser.add_argument("--ixi-manifest", required=True)
     parser.add_argument("--oasis-root", required=True)
     parser.add_argument("--workers", type=int, default=2)
     options = parser.parse_args()
+    arms = list("UMC") if options.orders == 1 else [f"{a}{i}" for i in range(2) for a in "UMC"]
+    if evaluation:
+        arms.extend(("P", "check", "summary"))
+    if options.arm not in arms:
+        parser.error(f"--orders {options.orders} requires --arm from {arms}")
     if Path(options.exp).name != options.exp or options.exp in {"", ".."}:
         parser.error("--exp must be one directory name")
     return options
 
 
 def main():
-    args = recipe(parse_options(__doc__, ("U", "M", "C")))
+    args = recipe(parse_options(__doc__))
     if int(os.environ.get("WORLD_SIZE", "1")) != 1:
         raise ValueError("Use one process per independent arm, not torchrun")
     for root in ("results", "logs"):
